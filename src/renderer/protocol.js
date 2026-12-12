@@ -33,6 +33,7 @@ export const CMD = {
   KC_GET_SUPPORT_FEATURE: 0xa2,
   KC_GET_DEFAULT_LAYER: 0xa3,
   KC_MISC: 0xa7,
+  KC_RGB: 0xa8,
   UNHANDLED: 0xff,
 };
 
@@ -46,6 +47,22 @@ export const MISC = {
   POLL_GET: 0x0d,
   POLL_SET: 0x0e,
 };
+
+// Подкоманды группы KC_RGB (0xA8): своя подсветка клавиш и индикаторы
+export const RGB = {
+  VERSION: 0x01,
+  SAVE: 0x02,
+  INDICATOR_GET: 0x03,
+  INDICATOR_SET: 0x04,
+  LED_COUNT: 0x05,
+  LED_NUMBER: 0x06,
+  EFFECT_GET: 0x07,
+  EFFECT_SET: 0x08,
+  COLOR_GET: 0x09,
+  COLOR_SET: 0x0a,
+};
+// Значение эффекта VIA, при котором работают свои цвета клавиш
+export const PER_KEY_EFFECT = 23;
 
 export const POLL_RATES = [8000, 4000, 2000, 1000, 500, 250, 125];
 
@@ -257,6 +274,78 @@ export class Keyboard {
       ? [CMD.KC_MISC, MISC.DEBOUNCE_SET, cfg.algorithm, cfg.time]
       : [CMD.KC_MISC, MISC.DEBOUNCE_SET, cfg.press, cfg.release];
     await this.request(b, { matchSub: true, timeout: 600 }).catch(() => {});
+  }
+
+  // ---------- Keychron: свои цвета клавиш (HSV, 0..255) ----------
+  async getRgbVersion() {
+    const r = await this.request([CMD.KC_RGB, RGB.VERSION], { matchSub: true, timeout: 600 });
+    return r[3] | (r[4] << 8);
+  }
+
+  async getLedCount() {
+    return (await this.request([CMD.KC_RGB, RGB.LED_COUNT], { matchSub: true }))[3];
+  }
+
+  // Номера светодиодов для каждой клавиши: map[row][col] = индекс или -1
+  async getLedMap(rows) {
+    const map = [];
+    for (let row = 0; row < rows; row++) {
+      const r = await this.request([CMD.KC_RGB, RGB.LED_NUMBER, row, 255, 255, 255], { matchSub: true });
+      map.push(Array.from(r.slice(3, 26)).map((v) => (v === 255 ? -1 : v)));
+    }
+    return map;
+  }
+
+  async getLedColors(count) {
+    const out = [];
+    for (let start = 0; start < count; start += 9) {
+      const n = Math.min(9, count - start);
+      const r = await this.request([CMD.KC_RGB, RGB.COLOR_GET, start, n], { matchSub: true });
+      for (let i = 0; i < n; i++) out.push([r[3 + i * 3], r[4 + i * 3], r[5 + i * 3]]);
+    }
+    return out;
+  }
+
+  // colors: массив [h, s, v] подряд начиная со start (до 9 за раз)
+  async setLedColors(start, colors) {
+    for (let i = 0; i < colors.length; i += 9) {
+      const part = colors.slice(i, i + 9);
+      await this.request([CMD.KC_RGB, RGB.COLOR_SET, start + i, part.length, ...part.flat()], { matchSub: true });
+    }
+  }
+
+  async getPerKeyEffect() { return (await this.request([CMD.KC_RGB, RGB.EFFECT_GET], { matchSub: true }))[3]; }
+  async setPerKeyEffect(v) { await this.request([CMD.KC_RGB, RGB.EFFECT_SET, v], { matchSub: true }); }
+  async saveRgb() { await this.request([CMD.KC_RGB, RGB.SAVE], { matchSub: true }); }
+
+  // Индикаторы Num/Caps/Scroll Lock: support и disabled — битовые маски (бит 0 Num, 1 Caps, 2 Scroll)
+  async getIndicators() {
+    const r = await this.request([CMD.KC_RGB, RGB.INDICATOR_GET], { matchSub: true });
+    return { support: r[3], disabled: r[4], h: r[5], s: r[6], v: r[7] || 255 };
+  }
+
+  async setIndicators({ disabled, h, s, v = 255 }) {
+    await this.request([CMD.KC_RGB, RGB.INDICATOR_SET, disabled, h, s, v], { matchSub: true }).catch(() => {});
+    await this.saveRgb().catch(() => {});
+  }
+
+  // Состояние матрицы переключателей (VIA id_switch_matrix_state = 0x03):
+  // массив строк, в каждой — битовая маска нажатых столбцов. Не зависит от раскладки, видно и Fn.
+  async getMatrixState(rows, cols, withOffset = true) {
+    const bpr = Math.ceil(cols / 8);
+    const perReq = withOffset ? Math.floor(28 / bpr) : rows;
+    const out = [];
+    for (let off = 0; off < rows; off += perReq) {
+      const r = await this.request(withOffset ? [CMD.GET_KEYBOARD_VALUE, 0x03, off] : [CMD.GET_KEYBOARD_VALUE, 0x03],
+        { matchSub: true, timeout: 400 });
+      const base = withOffset ? 3 : 2;
+      for (let row = 0; row < perReq && off + row < rows; row++) {
+        let v = 0;
+        for (let b = 0; b < bpr; b++) v = v * 256 + r[base + row * bpr + b];
+        out.push(v);
+      }
+    }
+    return out;
   }
 
   async resetToFactory() {

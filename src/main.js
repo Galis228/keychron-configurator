@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, session, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, session, shell, net } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const log = require('electron-log');
@@ -70,6 +70,27 @@ ipcMain.handle('defs:list', () => {
 });
 
 ipcMain.handle('app:version', () => app.getVersion());
+
+// ---------- Последняя версия прошивки (сервер Keychron Launcher) ----------
+ipcMain.handle('fw:latest', async (_e, vpid) => {
+  const id = Number(vpid);
+  if (!Number.isFinite(id)) return { error: 'bad id' };
+  let lastErr = 'no answer';
+  for (const host of ['https://launcher.keychron.com', 'https://launcher.keychron.cn']) {
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 8000);
+      const r = await net.fetch(`${host}/vapi/v2/product/${id}`, { headers: { Client: 'launcher', Accept: 'application/json' }, signal: ctrl.signal });
+      clearTimeout(timer);
+      if (!r.ok) { lastErr = `HTTP ${r.status}`; continue; }
+      const j = await r.json();
+      const last = j && j.data && j.data.firmware && j.data.firmware.lasted;
+      if (!last || !last.version) { lastErr = 'no firmware info'; continue; }
+      return { version: String(last.version), date: last.updateTime || null, host };
+    } catch (err) { lastErr = String(err && err.message || err); }
+  }
+  return { error: lastErr };
+});
 
 // ---------- Автообновление через GitHub Releases ----------
 function setupUpdater() {

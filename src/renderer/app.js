@@ -1,9 +1,10 @@
 'use strict';
-import { Keyboard, listKeyboards, requestKeyboard, POLL_RATES } from './protocol.js';
+import { Keyboard, listKeyboards, requestKeyboard, POLL_RATES, PER_KEY_EFFECT } from './protocol.js';
 import { KeycodeSet, hex } from './keycodes.js';
 import { evalShowIf } from './showif.js';
 import { encodeMacro } from './macros.js';
-import { encodeAll, decodeAll, decodeSteps, Recorder, TEMPLATES } from './macrosteps.js';
+import { encodeAll, encodeSteps, decodeAll, decodeSteps, splitMacros, toHex, textProblems, isCyr, Recorder, TEMPLATES, hidFromEvent } from './macrosteps.js';
+import { initTester, showTester, resetTester, relabelTester } from './tester.js';
 import { t, setLang, getLang, detectLang, applyStatic, effectName, normName } from './i18n.js';
 
 const $ = (id) => document.getElementById(id);
@@ -16,7 +17,10 @@ const state = {
   layers: 0, layer: 0, keymap: [], encoders: {},
   sel: null, // { type: 'key', idx } | { type: 'enc', id, dir }
   mode: 'key', category: 0, pendingCode: null,
+  history: [], diff: false, factory: null,
   menuValues: {}, light: null,
+  pk: null, // свои цвета клавиш: { count, map, colors, sel: Set, paint: [h, s] }
+  ind: null, // индикаторы Lock-клавиш
   macros: [], macroCount: 0, macroSize: 0, macroBuf: null, macroSel: 0, macroError: null,
 };
 let currentTab = 'keymap';
@@ -34,8 +38,60 @@ function applyLook() {
   document.querySelectorAll('#designCards button').forEach((b) => b.classList.toggle('active', b.dataset.design === prefs.design));
   document.querySelectorAll('#themeSeg button').forEach((b) => b.classList.toggle('active', b.dataset.theme === prefs.theme));
   document.querySelectorAll('#langSeg button').forEach((b) => b.classList.toggle('active', b.dataset.lang === getLang()));
+  applyAccent();
   if (state.def) requestAnimationFrame(() => { renderKeyboard(); renderPreview(); });
 }
+// Акцентный цвет хранится отдельно для каждой пары «дизайн + тема»
+const ACCENTS = ['#FF7A2F', '#F43F5E', '#EC4899', '#A855F7', '#6366F1', '#2F5BEA', '#0EA5E9', '#14B8A6', '#22C55E', '#EAB308'];
+const accentKey = () => `accent:${prefs.design}:${document.body.dataset.theme}`;
+
+function applyAccent() {
+  const c = localStorage.getItem(accentKey());
+  const body = document.body;
+  body.classList.toggle('custom-accent', !!c);
+  if (c) {
+    const n = parseInt(c.slice(1), 16);
+    const lum = (0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255;
+    body.style.setProperty('--accent', c);
+    body.style.setProperty('--on-accent', lum > 0.6 ? '#111111' : '#FFFFFF');
+  } else {
+    body.style.removeProperty('--accent');
+    body.style.removeProperty('--on-accent');
+  }
+  renderAccentRow(c);
+}
+
+function setAccent(c) {
+  if (c) localStorage.setItem(accentKey(), c); else localStorage.removeItem(accentKey());
+  applyAccent();
+}
+
+function renderAccentRow(cur) {
+  const row = $('accentRow');
+  row.innerHTML = '';
+  const def = document.createElement('button');
+  def.className = 'acc-default' + (cur ? '' : ' on');
+  def.textContent = t('accent.default');
+  def.onclick = () => setAccent(null);
+  row.appendChild(def);
+  ACCENTS.forEach((c) => {
+    const b = document.createElement('button');
+    b.style.background = c;
+    b.title = c;
+    b.className = cur && cur.toUpperCase() === c ? 'on' : '';
+    b.onclick = () => setAccent(c);
+    row.appendChild(b);
+  });
+  const custom = document.createElement('label');
+  const isCustom = cur && !ACCENTS.includes(cur.toUpperCase());
+  custom.className = 'acc-custom' + (isCustom ? ' on' : '');
+  custom.title = t('accent.custom');
+  if (isCustom) custom.style.background = cur;
+  custom.innerHTML = `<input type="color" value="${cur || '#FF7A2F'}">`;
+  custom.querySelector('input').oninput = (e) => setAccent(e.target.value.toUpperCase());
+  row.appendChild(custom);
+}
+
 darkQuery.addEventListener('change', () => { if (prefs.theme === 'system') applyLook(); });
 
 function changeLang(lang) {
@@ -49,6 +105,7 @@ function changeLang(lang) {
   renderConnection();
   status(state.def ? t('st.connected') : '');
   renderUpdate();
+  relabelTester();
 }
 
 // ================= Статус, тосты, модальные окна =================
@@ -184,6 +241,9 @@ async function loadWithDefinition(def) {
     prog.close();
   }
 
+  state.history = [];
+  resetTester();
+  loadFactory();
   $('empty').classList.add('hidden');
   $('tabs').classList.remove('disabled');
   renderConnection();
@@ -193,10 +253,54 @@ async function loadWithDefinition(def) {
   await loadMacros();
   await loadSettings();
   status(t('st.connected'));
+  checkFirmware(false);
+}
+
+// ================= Проверка прошивки =================
+const FW_PAGE = 'https://launcher.keychron.com/';
+const verOf = (s) => { const m = String(s || '').match(/(\d+)\.(\d+)\.(\d+)/); return m ? m.slice(1).map(Number) : null; };
+const verCmp = (a, b) => { for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] - b[i]; return 0; };
+let fwResult = null;
+async function checkFirmware(manual) {
+  if (!state.def || !api || !api.latestFirmware) { if (manual) renderFw({ error: 'offline' }); return; }
+  const key = devKey('fwLatest');
+  const cached = lsGet(key, null);
+  let res = cached && !manual && Date.now() - cached.at < 24 * 3600e3 ? cached.res : null;
+  if (!res) {
+    if (manual) { $('fwLatest').textContent = t('fw.checking'); }
+    res = await api.latestFirmware(state.def.vendorProductId).catch((e) => ({ error: e.message }));
+    if (!res.error) lsSet(key, { at: Date.now(), res });
+  }
+  fwResult = res;
+  renderFw(res, manual);
+}
+function renderFw(res = fwResult, manual = false) {
+  const el = $('fwLatest');
+  if (!el || !res) return;
+  const cur = verOf(state.kcInfo?.firmware);
+  const latest = verOf(res.version);
+  el.innerHTML = '';
+  let msg;
+  let newer = false;
+  if (res.error) msg = t('fw.fail');
+  else if (!cur || !latest) msg = t('fw.latestIs', { v: res.version });
+  else if (verCmp(latest, cur) > 0) { msg = t('fw.newer', { v: res.version, c: cur.join('.') }); newer = true; }
+  else msg = t('fw.upToDate', { v: cur.join('.') });
+  el.innerHTML = `<span class="${newer ? 'fw-new' : ''}">${esc(msg)}</span>`;
+  if (newer || res.error) el.insertAdjacentHTML('beforeend', ` <a href="${FW_PAGE}" target="_blank" rel="noopener">${esc(t('fw.open'))}</a>`);
+  if (newer) {
+    el.insertAdjacentHTML('beforeend', `<details class="fw-how"><summary>${esc(t('fw.howTitle'))}</summary><ol>${t('fw.how').split('|').map((x) => `<li>${esc(x)}</li>`).join('')}</ol></details>`);
+    if (!manual && localStorage.getItem(devKey('fwNotified')) !== res.version) {
+      localStorage.setItem(devKey('fwNotified'), res.version);
+      toast(t('fw.newer', { v: res.version, c: cur.join('.') }));
+    }
+  }
 }
 
 function renderAll() {
   renderLayers();
+  renderKmTools();
+  renderSnapInfo();
   renderKeyboard();
   renderCategories();
   renderPalette();
@@ -208,6 +312,7 @@ function renderAll() {
   renderDebounce();
   renderPollOptions();
   renderAssignBanner();
+  renderProfiles();
 }
 
 async function disconnect() {
@@ -219,6 +324,7 @@ async function disconnect() {
   renderAssignBanner();
   renderConnection();
   $('tabs').classList.add('disabled');
+  $('profileSel').classList.add('hidden');
   showTab(currentTab);
 }
 
@@ -242,6 +348,7 @@ function showTab(name) {
   $('empty').classList.toggle('hidden', avail);
   if (name === 'keymap' && state.def) requestAnimationFrame(renderKeyboard);
   if (name === 'lighting' && state.def) requestAnimationFrame(renderPreview);
+  if (name === 'test' && state.def) showTester();
   if (name !== 'macros') stopRecording();
 }
 
@@ -256,7 +363,7 @@ function renderLayers() {
     b.className = 'layer' + (l === state.layer ? ' active' : '');
     const hint = state.layers === 4 ? t(`layer.hint${l}`) : '';
     b.innerHTML = `<b>${esc(t('adv.layer'))} ${l}</b>${hint ? `<span>${esc(hint)}</span>` : ''}`;
-    b.onclick = () => { state.layer = l; state.sel = null; renderLayers(); renderKeyboard(); renderInspector(); };
+    b.onclick = () => { state.layer = l; state.sel = null; renderLayers(); renderKeyboard(); renderInspector(); renderKmTools(); };
     el.appendChild(b);
   }
 }
@@ -301,6 +408,8 @@ function renderKeyboard(flashIdx = -1) {
     if (k.ei !== undefined) div.classList.add('knob');
     if (state.sel && state.sel.type === 'key' && state.sel.idx === i) div.classList.add('selected');
     if (i === flashIdx) div.classList.add('flash');
+    if (state.diff && isChanged(state.layer, keyIndex(k))) div.classList.add('changed');
+    div.dataset.idx = i;
     div.dataset.kind = d.kind || 'basic';
     placeKey(div, k, U);
     div.innerHTML = `<div class="cap">${esc(d.label)}</div>`;
@@ -349,8 +458,41 @@ function renderEncoders() {
       };
       box.appendChild(slot);
     });
+    const sel = document.createElement('select');
+    sel.className = 'enc-preset';
+    sel.innerHTML = `<option value="">${esc(t('enc.preset'))}</option>` + KNOB_PRESETS.map(([key], i) => `<option value="${i}">${esc(t(key))}</option>`).join('');
+    const curPair = encs[id];
+    KNOB_PRESETS.forEach(([, f], i) => { const c = f(); if (c && c[0] === curPair[0] && c[1] === curPair[1]) sel.value = String(i); });
+    sel.onchange = () => { if (sel.value !== '') applyKnobPreset(Number(id), Number(sel.value)); };
+    box.appendChild(sel);
     panel.appendChild(box);
   });
+}
+
+// Пресеты ручки: [влево, вправо]
+const kcId = (...ids) => { for (const id of ids) { const c = state.kc.parseId(id); if (c !== null) return c; } return null; };
+const KNOB_PRESETS = [
+  ['knob.volume', () => [kcId('KC_VOLD'), kcId('KC_VOLU')]],
+  ['knob.bright', () => [kcId('KC_BRID'), kcId('KC_BRIU')]],
+  ['knob.scroll', () => [kcId('MS_WHLD', 'KC_MS_WH_DOWN', 'KC_WH_D'), kcId('MS_WHLU', 'KC_MS_WH_UP', 'KC_WH_U')]],
+  ['knob.hscroll', () => [kcId('MS_WHLL', 'KC_MS_WH_LEFT', 'KC_WH_L'), kcId('MS_WHLR', 'KC_MS_WH_RIGHT', 'KC_WH_R')]],
+  ['knob.zoom', () => [state.kc.withMods(1, false, 0x2d), state.kc.withMods(1, false, 0x2e)]],
+  ['knob.tracks', () => [kcId('KC_MPRV'), kcId('KC_MNXT')]],
+  ['knob.light', () => [kcId('RGB_VAD'), kcId('RGB_VAI')]],
+  ['knob.tabs', () => [state.kc.withMods(3, false, 0x2b), state.kc.withMods(1, false, 0x2b)]],
+  ['knob.undo', () => [state.kc.withMods(1, false, 0x1d), state.kc.withMods(1, false, 0x1c)]],
+];
+async function applyKnobPreset(id, i) {
+  const pair = KNOB_PRESETS[i][1]();
+  if (pair.some((c) => c === null)) return status(t('knob.na'), true);
+  const group = [];
+  try {
+    for (const dir of [0, 1]) await writeEnc(state.layer, id, dir, pair[dir], group);
+    pushHistory(group);
+    status(t('knob.applied', { p: t(KNOB_PRESETS[i][0]) }), false, true);
+  } catch (e) { status(t('st.error', { e: e.message }), true); }
+  renderEncoders();
+  renderInspector(true);
 }
 
 function selectedCode() {
@@ -374,27 +516,75 @@ function renderInspector(pop = false) {
     $('inspCode').textContent = `${state.kc.idOf(code)} · ${hex(code)}`;
     if (pop) { cap.classList.remove('pop'); void cap.offsetWidth; cap.classList.add('pop'); }
   }
+  const fb = $('inspFactory');
+  const sel = state.sel;
+  const fcode = sel && sel.type === 'key' ? factoryCode(state.layer, keyIndex(state.def.layouts.keys[sel.idx])) : null;
+  fb.classList.toggle('hidden', fcode === null || fcode === code);
+  if (fcode !== null && fcode !== code) {
+    fb.innerHTML = `<span>${esc(t('snap.was', { k: state.kc.describe(fcode).label || '∅' }))}</span><button class="ghost">${esc(t('snap.revert'))}</button>`;
+    fb.querySelector('button').onclick = () => assign(fcode, false);
+  }
   document.querySelectorAll('.mode-grid .mode').forEach((b) => b.classList.toggle('active', b.dataset.mode === state.mode));
   $('advForm').classList.toggle('hidden', state.mode === 'key');
   $('advMods').classList.toggle('hidden', state.mode === 'lt');
   $('advLayerWrap').classList.toggle('hidden', state.mode !== 'lt');
 }
 
+// ---------- Запись с историей для отмены ----------
+async function writeKey(layer, i, code, group) {
+  const cols = state.def.matrix.cols;
+  const before = state.keymap[layer][i];
+  if (before === code) return;
+  await state.kb.setKeycode(layer, Math.floor(i / cols), i % cols, code);
+  state.keymap[layer][i] = code;
+  if (group) group.push({ t: 'key', layer, i, before });
+}
+
+async function writeEnc(layer, id, dir, code, group) {
+  const before = state.encoders[layer][id][dir];
+  if (before === code) return;
+  await state.kb.setEncoder(layer, id, dir === 1, code);
+  state.encoders[layer][id][dir] = code;
+  if (group) group.push({ t: 'enc', layer, id, dir, before });
+}
+
+function pushHistory(group) {
+  if (!group.length) return;
+  state.history.push(group);
+  if (state.history.length > 200) state.history.shift();
+  renderKmTools();
+}
+
+async function undo() {
+  const group = state.history.pop();
+  if (!group) return status(t('km.nothingUndo'), false, true);
+  try {
+    for (const op of [...group].reverse()) {
+      if (op.t === 'key') await writeKey(op.layer, op.i, op.before);
+      else await writeEnc(op.layer, op.id, op.dir, op.before);
+    }
+    status(t('km.undone', { n: group.length }), false, true);
+  } catch (e) { status(t('st.error', { e: e.message }), true); }
+  renderKeyboard();
+  renderInspector(true);
+  renderKmTools();
+}
+
 async function assign(code, advance = true) {
   const sel = state.sel;
   if (!sel) return status(t('st.selectKey'), true);
   let flash = -1;
+  const group = [];
   try {
     if (sel.type === 'key') {
       const k = state.def.layouts.keys[sel.idx];
-      await state.kb.setKeycode(state.layer, k.row, k.col, code);
-      state.keymap[state.layer][keyIndex(k)] = code;
+      await writeKey(state.layer, keyIndex(k), code, group);
       flash = sel.idx;
       if (advance && state.mode === 'key') state.sel = { type: 'key', idx: Math.min(sel.idx + 1, state.def.layouts.keys.length - 1) };
     } else {
-      await state.kb.setEncoder(state.layer, sel.id, sel.dir === 1, code);
-      state.encoders[state.layer][sel.id][sel.dir] = code;
+      await writeEnc(state.layer, sel.id, sel.dir, code, group);
     }
+    pushHistory(group);
     status(t('st.assigned', { k: state.kc.describe(code).title }));
     renderKeyboard(flash);
     renderInspector(true);
@@ -476,6 +666,141 @@ function renderAssignBanner() {
 new ResizeObserver(() => { if (state.def && currentTab === 'keymap') renderKeyboard(); }).observe(document.querySelector('#tab-keymap .kb-card'));
 new ResizeObserver(() => { if (state.def && currentTab === 'lighting') renderPreview(); }).observe(document.querySelector('#tab-lighting .preview-card'));
 
+// ---------- Исходная (заводская) раскладка ----------
+const factoryKey = () => `factory:${state.def.vendorProductId}`;
+function loadFactory() {
+  const key = factoryKey();
+  const pendingKey = `pendingFactory:${state.def.vendorProductId}`;
+  // после сброса из программы первое чтение — настоящая заводская раскладка
+  if (localStorage.getItem(pendingKey)) { localStorage.removeItem(pendingKey); saveFactory('reset'); return; }
+  const raw = localStorage.getItem(key);
+  if (raw) { try { state.factory = JSON.parse(raw); return; } catch {} }
+  saveFactory('first');
+}
+function saveFactory(source) {
+  state.factory = { source, date: new Date().toISOString(), keymap: state.keymap.map((l) => [...l]), encoders: JSON.parse(JSON.stringify(state.encoders)) };
+  localStorage.setItem(factoryKey(), JSON.stringify(state.factory));
+  renderSnapInfo();
+}
+function factoryCode(layer, i) {
+  const f = state.factory;
+  return f && f.keymap[layer] && f.keymap[layer][i] !== undefined ? f.keymap[layer][i] : null;
+}
+const isChanged = (layer, i) => { const f = factoryCode(layer, i); return f !== null && f !== state.keymap[layer][i]; };
+function renderSnapInfo() {
+  const f = state.factory;
+  if (!f) { $('snapInfo').textContent = ''; return; }
+  const date = new Date(f.date).toLocaleString(getLang());
+  $('snapInfo').textContent = t(`snap.info.${f.source}`, { d: date });
+}
+
+function renderKmTools() {
+  if (!state.def) return;
+  $('undoBtn').disabled = !state.history.length;
+  $('undoBtn').firstElementChild.textContent = state.history.length ? `${t('km.undo')} (${state.history.length})` : t('km.undo');
+  $('diffBtn').classList.toggle('on', state.diff);
+  $('resetLayerBtn').disabled = !state.factory;
+  const info = $('kmInfo');
+  if (state.diff) {
+    const n = state.keymap[state.layer].filter((_, i) => isChanged(state.layer, i)).length;
+    info.classList.remove('hidden');
+    info.innerHTML = `<span>${esc(n ? t('km.diffInfo', { n }) : t('km.diffNone'))}</span>${n ? `<button class="ghost">${esc(t('km.revertLayer'))}</button>` : ''}`;
+    const b = info.querySelector('button');
+    if (b) b.onclick = () => resetLayer(true);
+  } else info.classList.add('hidden');
+}
+
+async function resetLayer(skipAsk = false) {
+  if (!state.factory) return;
+  if (!skipAsk) {
+    const ok = await modal(`<p>${esc(t('km.resetConfirm', { n: state.layer }))}</p>`,
+      [{ text: t('common.cancel'), value: false }, { text: t('km.resetLayer'), value: true, danger: true }]);
+    if (!ok) return;
+  }
+  const group = [];
+  try {
+    const f = state.factory.keymap[state.layer] || [];
+    for (let i = 0; i < f.length; i++) await writeKey(state.layer, i, f[i], group);
+    const fe = (state.factory.encoders || {})[state.layer] || {};
+    for (const [id, pair] of Object.entries(fe)) {
+      if (!state.encoders[state.layer]?.[id]) continue;
+      for (const dir of [0, 1]) await writeEnc(state.layer, Number(id), dir, pair[dir], group);
+    }
+    pushHistory(group);
+    status(t('km.resetDone', { n: group.length }), false, true);
+  } catch (e) { status(t('st.error', { e: e.message }), true); }
+  renderKeyboard();
+  renderInspector();
+  renderKmTools();
+}
+
+async function copyLayer() {
+  const opts = Array.from({ length: state.layers }, (_, i) => i).filter((i) => i !== state.layer)
+    .map((i) => `<option value="${i}">${esc(t('adv.layer'))} ${i}${state.layers === 4 ? ' · ' + esc(t(`layer.hint${i}`)) : ''}</option>`).join('');
+  const to = await modal(`<h3>${esc(t('km.copyTitle', { n: state.layer }))}</h3><label class="field">${esc(t('km.copyTo'))}<select id="copyTo">${opts}</select></label><p class="muted small">${esc(t('km.copyHint'))}</p>`,
+    [{ text: t('common.cancel'), value: null }, { text: t('km.copyLayer'), value: () => Number($('copyTo').value), primary: true }]);
+  if (to === null || to === undefined) return;
+  const group = [];
+  const prog = progressModal(t('st.writingKeymap'));
+  try {
+    const src = state.keymap[state.layer];
+    for (let i = 0; i < src.length; i++) { await writeKey(to, i, src[i], group); prog.set((i + 1) / src.length); }
+    for (const [id, pair] of Object.entries(state.encoders[state.layer] || {})) {
+      if (!state.encoders[to]?.[id]) continue;
+      for (const dir of [0, 1]) await writeEnc(to, Number(id), dir, pair[dir], group);
+    }
+  } catch (e) { status(t('st.error', { e: e.message }), true); }
+  prog.close();
+  pushHistory(group);
+  status(t('km.copied', { from: state.layer, to, n: group.length }), false, true);
+}
+
+// ---------- Проверка клавиш и выбор клавиши нажатием ----------
+// Клавиши схемы с этим HID-кодом на базовом слое (для теста и тренажёра)
+function keysForHid0(hid) {
+  if (!hid || !state.def) return [];
+  return state.def.layouts.keys.map((k, i) => (state.keymap[0][keyIndex(k)] === hid ? i : -1)).filter((i) => i >= 0);
+}
+function keysForHid(hid) {
+  if (!hid || !state.def) return [];
+  const keys = state.def.layouts.keys;
+  const match = (layer) => keys.map((k, i) => (state.keymap[layer][keyIndex(k)] === hid ? i : -1)).filter((i) => i >= 0);
+  let found = match(state.layer);
+  for (let l = 0; !found.length && l < state.layers; l++) found = match(l);
+  return found;
+}
+
+const isTyping = (e) => {
+  const el = e.target;
+  return el && (el.tagName === 'INPUT' || el.tagName === 'SELECT' || el.tagName === 'TEXTAREA' || el.isContentEditable);
+};
+let pendingMod = null;
+function onKeymapKey(e) {
+  if (!state.def || currentTab !== 'keymap' || recorder || !$('modal').classList.contains('hidden')) return;
+  if (isTyping(e)) return;
+  const hid = hidFromEvent(e);
+  const isMod = hid >= 0xe0 && hid <= 0xe7;
+  if (e.type === 'keydown' && (e.ctrlKey || e.metaKey) && e.code === 'KeyZ') { e.preventDefault(); undo(); pendingMod = null; return; }
+  // обычный режим: нажатая клавиша выбирается на схеме
+  if (e.type === 'keydown') {
+    if (isMod) { pendingMod = hid; return; }
+    pendingMod = null;
+    if (e.ctrlKey || e.altKey || e.metaKey) return;
+  } else {
+    if (!isMod || pendingMod !== hid) return;
+    pendingMod = null;
+  }
+  const idxs = keysForHid(hid);
+  if (!idxs.length) return;
+  e.preventDefault();
+  state.sel = { type: 'key', idx: idxs[0] };
+  renderKeyboard();
+  renderInspector(true);
+}
+window.addEventListener('keydown', onKeymapKey);
+window.addEventListener('keyup', onKeymapKey);
+window.addEventListener('blur', () => document.querySelectorAll('#keyboard .key.down').forEach((k) => k.classList.remove('down')));
+
 // ================= Меню из описания (подсветка) =================
 function menuControls(def) {
   const out = [];
@@ -517,8 +842,96 @@ async function loadMenus() {
     else L.extra.push(c);
   }
   state.light = L;
+  await loadPerKey();
   renderLighting();
 }
+
+async function loadPerKey() {
+  state.pk = null;
+  state.ind = null;
+  const kb = state.kb;
+  try {
+    if ((await kb.getRgbVersion()) !== 1) return;
+    const count = await kb.getLedCount();
+    const map = await kb.getLedMap(state.def.matrix.rows);
+    const colors = await kb.getLedColors(count);
+    const fav = SWATCHES[0];
+    state.pk = { count, map, colors, sel: new Set(), paint: [fav[1], fav[2]] };
+  } catch { state.pk = null; }
+  try {
+    const ind = await kb.getIndicators();
+    if (ind.support & 0x07) state.ind = ind;
+  } catch { state.ind = null; }
+}
+
+const isPerKey = () => !!state.pk && state.light && state.light.effect && state.menuValues[state.light.effect.content[0]] === PER_KEY_EFFECT;
+const ledOf = (k) => (state.pk && state.pk.map[k.row] ? state.pk.map[k.row][k.col] ?? -1 : -1);
+
+// HSV (0..255) -> CSS rgb
+function hsvCss(h, s, v, bright = 1) {
+  const H = h / 255 * 6, S = s / 255, V = v / 255 * (0.25 + 0.75 * bright);
+  const i = Math.floor(H) % 6, f = H - Math.floor(H);
+  const p = V * (1 - S), q = V * (1 - f * S), u = V * (1 - (1 - f) * S);
+  const [r, g, b] = [[V, u, p], [q, V, p], [p, V, u], [p, q, V], [u, p, V], [V, p, q]][i];
+  return `rgb(${Math.round(r * 255)}, ${Math.round(g * 255)}, ${Math.round(b * 255)})`;
+}
+
+let pkSaveTimer = null;
+async function paintKeys(leds, h, sat) {
+  const pk = state.pk;
+  if (!pk || !leds.length) return;
+  leds.forEach((l) => { pk.colors[l] = [h, sat, 255]; });
+  // отправляем подряд идущие светодиоды пачками
+  const sorted = [...new Set(leds)].sort((a, b) => a - b);
+  try {
+    let start = sorted[0], run = [pk.colors[start]];
+    for (let i = 1; i <= sorted.length; i++) {
+      if (i < sorted.length && sorted[i] === sorted[i - 1] + 1) { run.push(pk.colors[sorted[i]]); continue; }
+      await state.kb.setLedColors(start, run);
+      if (i < sorted.length) { start = sorted[i]; run = [pk.colors[start]]; }
+    }
+    clearTimeout(pkSaveTimer);
+    pkSaveTimer = setTimeout(() => state.kb && state.kb.saveRgb().catch(() => {}), 700);
+  } catch (e) { status(t('st.error', { e: e.message }), true); }
+}
+
+async function setLightMode(mode) {
+  const L = state.light;
+  if (!L || !L.effect || !state.pk) return;
+  if (mode === 'pk' && !isPerKey()) {
+    const cur = state.menuValues[L.effect.content[0]];
+    if (cur && cur !== PER_KEY_EFFECT) localStorage.setItem('lastEffect', String(cur));
+    writeMenu(L.effect, PER_KEY_EFFECT);
+    try { await state.kb.setPerKeyEffect(0); await state.kb.saveRgb(); } catch {}
+  } else if (mode === 'fx' && isPerKey()) {
+    const s = lightState();
+    const last = Number(localStorage.getItem('lastEffect'));
+    writeMenu(L.effect, s.opts.some((o) => o[1] === last && last !== 0) ? last : 1);
+  }
+  renderLighting();
+}
+
+// Выбор цвета: в режиме своих цветов красит выделенные клавиши, иначе меняет цвет эффекта
+function pickColor(h, sat) {
+  if (isPerKey()) {
+    state.pk.paint = [h, sat];
+    if (!state.pk.sel.size) toast(t('pk.selectFirst'));
+    paintKeys([...state.pk.sel], h, sat);
+  } else if (state.light && state.light.color) {
+    writeMenu(state.light.color, [h, sat]);
+  }
+  renderLighting();
+}
+
+function currentColor() {
+  if (isPerKey()) return state.pk.paint;
+  const s = lightState();
+  return [s.hue, s.sat];
+}
+
+// Избранные цвета
+const favColors = () => JSON.parse(localStorage.getItem('favColors') || '[]');
+function saveFav(list) { localStorage.setItem('favColors', JSON.stringify(list.slice(0, 8))); }
 
 const saveTimers = {};
 function scheduleSave(channel) {
@@ -573,6 +986,14 @@ function modeFor(name) {
   return 'rainbow';
 }
 
+// Использует ли эффект выбранный цвет: условие showIf у цвета из описания клавиатуры
+function effectUsesColor(effect) {
+  const L = state.light || {};
+  if (!L.color) return false;
+  if (!L.color.showIf || !L.effect) return true;
+  return evalShowIf(L.color.showIf, { ...menuVars(), [L.effect.content[0]]: effect });
+}
+
 function lightState() {
   const L = state.light || {};
   const v = (c, d) => (c && state.menuValues[c.content[0]] !== undefined ? state.menuValues[c.content[0]] : d);
@@ -583,7 +1004,8 @@ function lightState() {
   const bmax = L.bright && L.bright.options ? L.bright.options[1] : 255;
   const smax = L.speed && L.speed.options ? L.speed.options[1] : 255;
   return {
-    effect, opts, name: cur ? cur[0] : '', mode: L.effect ? modeFor(cur ? cur[0] : '') : 'solid',
+    effect, opts, name: cur ? cur[0] : '', mode: effect === PER_KEY_EFFECT && state.pk ? 'perkey' : (L.effect ? modeFor(cur ? cur[0] : '') : 'solid'),
+    usesColor: effectUsesColor(effect),
     hue: color[0], sat: color[1], bright: v(L.bright, bmax) / bmax, speed: v(L.speed, smax / 2) / smax,
   };
 }
@@ -594,7 +1016,8 @@ const rnd = (i) => ((i * 7919) % 1000) / 1000;
 function ledFor(mode, s, x, y, i, label) {
   const Lm = (base) => Math.round(base * (0.25 + 0.75 * s.bright));
   const col = (hdeg, satp, light) => `hsl(${Math.round(hdeg) % 360}, ${satp}%, ${Lm(light)}%)`;
-  const hdeg = s.hue / 255 * 360, satp = Math.round(s.sat / 255 * 100);
+  // эффекты, которые не берут цвет из настроек, рисуем от красного, как прошивка
+  const hdeg = s.usesColor ? s.hue / 255 * 360 : 0, satp = s.usesColor ? Math.round(s.sat / 255 * 100) : 100;
   switch (mode) {
     case 'off': return null;
     case 'solid': case 'react': return col(hdeg, satp, 58);
@@ -630,23 +1053,9 @@ function animFor(mode, x, y, i) {
   }
 }
 
-function thumbFor(mode, s) {
-  const c = hsl(s.hue, s.sat, 55);
-  return {
-    off: 'background:#111',
-    solid: `background:${c}`,
-    breath: `background:linear-gradient(90deg,#1A1C21,${c},#1A1C21);animation:breath 2.4s ease-in-out infinite`,
-    cycle: `background:${c};animation:huespin 4s linear infinite`,
-    rainbow: 'background:linear-gradient(90deg,#f43f5e,#f59e0b,#84cc16,#06b6d4,#6366f1,#d946ef,#f43f5e);background-size:200% 100%;animation:slide 3s linear infinite',
-    chevron: 'background:repeating-linear-gradient(120deg,#f59e0b 0 8px,#06b6d4 8px 16px,#d946ef 16px 24px);background-size:200% 100%;animation:slide 6s linear infinite',
-    spiral: 'background:conic-gradient(#f43f5e,#f59e0b,#84cc16,#06b6d4,#6366f1,#f43f5e);animation:huespin 3s linear infinite',
-    heat: 'background:radial-gradient(circle at 35% 50%,#fde047,#f97316 30%,#7f1d1d 60%,#1A1C21 80%)',
-    rain: 'background:repeating-linear-gradient(90deg,#16a34a 0 3px,#0b0c0f 3px 10px);animation:breath 1.6s ease-in-out infinite',
-    drops: 'background:radial-gradient(circle at 20% 30%,#f472b6 0 4px,transparent 5px),radial-gradient(circle at 60% 70%,#22d3ee 0 4px,transparent 5px),radial-gradient(circle at 85% 25%,#a3e635 0 4px,transparent 5px),#1A1C21;animation:breath 2s ease-in-out infinite',
-    react: `background:radial-gradient(circle at 70% 50%,${c} 0 12%,#1A1C21 30%)`,
-    splash: 'background:repeating-radial-gradient(circle at 50% 50%,#06b6d4 0 3px,#1A1C21 3px 9px)',
-    beacon: `background:radial-gradient(circle at 50% 50%,${c},#1A1C21 75%)`,
-  }[mode];
+// Цвет миниатюры эффекта: свой цвет, если эффект его использует, иначе оранжево-красный
+function thumbColor(val, s) {
+  return effectUsesColor(val) ? hsl(s.hue, s.sat, 55) : 'hsl(12, 90%, 55%)';
 }
 
 function renderPreview() {
@@ -657,7 +1066,8 @@ function renderPreview() {
   const s = lightState();
   const keys = state.def.layouts.keys;
   const { maxX, maxY } = layoutSize(keys);
-  const U = fitUnit(card, maxX, 18, 44);
+  // предпросмотр не выше трети окна, чтобы эффекты помещались на один экран
+  const U = Math.max(16, Math.min(fitUnit(card, maxX, 16, 40), Math.floor(window.innerHeight * 0.3 / maxY)));
   el.innerHTML = '';
   el.classList.toggle('off', s.mode === 'off');
   el.style.setProperty('--dur', `${(5 - s.speed * 4).toFixed(2)}s`);
@@ -669,7 +1079,17 @@ function renderPreview() {
     div.className = 'key';
     if (k.ei !== undefined) div.classList.add('knob');
     placeKey(div, k, U);
-    const led = ledFor(s.mode, s, x, y, i, label);
+    let led;
+    if (s.mode === 'perkey') {
+      const li = ledOf(k);
+      const c = li >= 0 ? state.pk.colors[li] : null;
+      led = c && c[2] ? hsvCss(c[0], c[1], c[2], s.bright) : null;
+      if (li >= 0) {
+        div.classList.add('paintable');
+        if (state.pk.sel.has(li)) div.classList.add('picked');
+        div.dataset.led = li;
+      }
+    } else led = ledFor(s.mode, s, x, y, i, label);
     div.innerHTML = `<div class="cap">${esc(label)}</div>`;
     if (led) {
       div.classList.add('lit');
@@ -681,7 +1101,10 @@ function renderPreview() {
   });
   el.style.width = `${maxX * U}px`;
   el.style.height = `${maxY * U}px`;
-  $('previewName').textContent = t('light.preview', { name: s.mode === 'off' ? t('light.off') : effectName(s.name || 'Solid Color') });
+  el.classList.toggle('paint', s.mode === 'perkey');
+  $('pkTools').classList.toggle('hidden', s.mode !== 'perkey');
+  $('previewName').textContent = s.mode === 'perkey' ? t('pk.selected', { n: state.pk.sel.size })
+    : t('light.preview', { name: s.mode === 'off' ? t('light.off') : effectName(s.name || 'Solid Color') });
   $('previewInfo').textContent = t('light.info', { b: Math.round(s.bright * 100), s: Math.round(s.speed * 100) });
 }
 
@@ -708,10 +1131,16 @@ function renderLighting() {
   $('powerToggle').classList.toggle('on', on);
   $('powerText').textContent = on ? t('light.on') : t('light.off');
 
+  // Режим: эффекты или свои цвета клавиш
+  const pkMode = s.mode === 'perkey';
+  $('lightModeSeg').classList.toggle('hidden', !state.pk || !L.effect);
+  document.querySelectorAll('#lightModeSeg button').forEach((b) => b.classList.toggle('active', (b.dataset.lm === 'pk') === pkMode));
+
   // Эффекты
   const fx = $('effects');
-  fx.previousElementSibling.classList.toggle('hidden', !L.effect);
-  const list = s.opts.filter((o) => o[1] !== 0);
+  fx.previousElementSibling.classList.toggle('hidden', !L.effect || pkMode);
+  fx.classList.toggle('hidden', pkMode);
+  const list = s.opts.filter((o) => o[1] !== 0 && o[1] !== PER_KEY_EFFECT);
   const sig = list.map((o) => o.join(':')).join('|') + getLang();
   if (fx.dataset.sig !== sig) {
     fx.dataset.sig = sig;
@@ -722,7 +1151,7 @@ function renderLighting() {
       b.dataset.val = val;
       b.dataset.mode = modeFor(name);
       b.style.animationDelay = `${Math.min(i, 20) * 18}ms`;
-      b.innerHTML = `<span class="thumb"></span><span>${esc(effectName(name))}</span>`;
+      b.innerHTML = `<span class="thumb fx-${b.dataset.mode}"></span><span class="fx-name">${esc(effectName(name))}</span>`;
       b.title = String(name);
       b.onclick = () => { writeMenu(L.effect, val); localStorage.setItem('lastEffect', String(val)); renderLighting(); };
       fx.appendChild(b);
@@ -730,30 +1159,50 @@ function renderLighting() {
   }
   [...fx.children].forEach((b) => {
     b.classList.toggle('on', Number(b.dataset.val) === s.effect);
-    const th = b.firstElementChild, css = thumbFor(b.dataset.mode, s);
-    if (th.getAttribute('style') !== css) th.setAttribute('style', css);
+    b.firstElementChild.style.setProperty('--tc', thumbColor(Number(b.dataset.val), s));
   });
 
   // Цвет
-  const colorOn = visible(L.color);
-  $('colorBig').style.background = s.mode === 'off' ? 'var(--panel2)' : hsl(s.hue, s.sat, 58);
-  $('colorBig').style.boxShadow = s.mode === 'off' ? 'none' : `0 6px 20px -6px ${hsl(s.hue, s.sat, 55)}`;
-  const named = SWATCHES.find((w) => w[1] === s.hue && w[2] === s.sat);
-  $('colorHint').textContent = !L.color ? t('light.unsupported') : (colorOn ? (named ? t(`color.${named[0]}`) : t('light.custom')) : t('light.ownColors'));
+  const colorOn = pkMode || visible(L.color);
+  const [ch, cs] = currentColor();
+  const off = s.mode === 'off';
+  $('colorBig').style.background = off ? 'var(--panel2)' : hsl(ch, cs, 58);
+  $('colorBig').style.boxShadow = off ? 'none' : `0 6px 20px -6px ${hsl(ch, cs, 55)}`;
+  const named = SWATCHES.find((w) => w[1] === ch && w[2] === cs);
+  $('colorHint').textContent = pkMode ? t('pk.colorHint')
+    : !L.color ? t('light.unsupported') : (colorOn ? (named ? t(`color.${named[0]}`) : t('light.custom')) : t('light.ownColors'));
   document.querySelector('.light-side').classList.toggle('dim', !colorOn);
   const sw = $('swatches');
   sw.innerHTML = '';
-  SWATCHES.forEach(([n, h, sat]) => {
+  const addSwatch = (h, sat, title, cls = '') => {
     const b = document.createElement('button');
     b.style.background = sat < 20 ? '#F4F4F5' : hsl(h, sat, 58);
-    b.title = t(`color.${n}`);
-    b.className = named && named[0] === n ? 'on' : '';
-    b.onclick = () => { writeMenu(L.color, [h, sat]); renderLighting(); };
+    b.title = title;
+    b.className = cls + (h === ch && sat === cs ? ' on' : '');
+    b.onclick = () => pickColor(h, sat);
     sw.appendChild(b);
+    return b;
+  };
+  SWATCHES.forEach(([n, h, sat]) => addSwatch(h, sat, t(`color.${n}`)));
+  favColors().forEach(([h, sat], i) => {
+    const b = addSwatch(h, sat, t('fav.remove'), 'fav');
+    b.oncontextmenu = (e) => { e.preventDefault(); const f = favColors(); f.splice(i, 1); saveFav(f); renderLighting(); };
   });
-  $('hueRange').value = s.hue;
-  $('satRange').value = s.sat;
-  $('satRange').style.setProperty('--track', `linear-gradient(90deg, ${hsl(s.hue, 0, 70)}, ${hsl(s.hue, 255, 55)})`);
+  if (favColors().length < 8) {
+    const add = document.createElement('button');
+    add.className = 'fav-add';
+    add.textContent = '+';
+    add.title = t('fav.add');
+    add.onclick = () => {
+      const f = favColors();
+      if (!f.some(([h, sat]) => h === ch && sat === cs)) { f.push([ch, cs]); saveFav(f); toast(t('fav.added')); }
+      renderLighting();
+    };
+    sw.appendChild(add);
+  }
+  $('hueRange').value = ch;
+  $('satRange').value = cs;
+  $('satRange').style.setProperty('--track', `linear-gradient(90deg, ${hsl(ch, 0, 70)}, ${hsl(ch, 255, 55)})`);
 
   // Яркость и скорость
   $('brightWrap').classList.toggle('hidden', !L.bright);
@@ -763,7 +1212,7 @@ function renderLighting() {
     $('brightRange').value = state.menuValues[L.bright.content[0]] ?? mx;
     $('brightVal').textContent = `${Math.round(s.bright * 100)}%`;
   }
-  $('speedWrap').classList.toggle('hidden', !L.speed || !visible(L.speed));
+  $('speedWrap').classList.toggle('hidden', !L.speed || !visible(L.speed) || pkMode);
   if (L.speed) {
     const [mn, mx] = L.speed.options || [0, 255];
     Object.assign($('speedRange'), { min: mn, max: mx });
@@ -802,13 +1251,80 @@ function renderLighting() {
     }
     ex.appendChild(row);
   });
+  renderIndicators();
   renderPreview();
+}
+
+function renderIndicators() {
+  const box = $('indicatorBox');
+  const ind = state.ind;
+  box.classList.toggle('hidden', !ind);
+  if (!ind) return;
+  box.innerHTML = `<hr><div class="eyebrow">${esc(t('ind.title'))}</div><p class="muted small">${esc(t('ind.hint'))}</p>`;
+  [['Num Lock', 0], ['Caps Lock', 1], ['Scroll Lock', 2]].forEach(([name, bit]) => {
+    if (!(ind.support & (1 << bit))) return;
+    const row = document.createElement('div');
+    row.className = 'extra-menu';
+    row.innerHTML = `<span>${name}</span>`;
+    const b = document.createElement('button');
+    const on = !(ind.disabled & (1 << bit));
+    b.className = 'toggle' + (on ? ' on' : '');
+    b.innerHTML = '<span></span>';
+    b.onclick = () => { ind.disabled ^= (1 << bit); state.kb.setIndicators(ind); renderIndicators(); };
+    row.appendChild(b);
+    box.appendChild(row);
+  });
+  const sw = document.createElement('div');
+  sw.className = 'swatches small-sw';
+  SWATCHES.forEach(([n, h, sat]) => {
+    const b = document.createElement('button');
+    b.style.background = sat < 20 ? '#F4F4F5' : hsl(h, sat, 58);
+    b.title = t(`color.${n}`);
+    b.className = ind.h === h && ind.s === sat ? 'on' : '';
+    b.onclick = () => { ind.h = h; ind.s = sat; state.kb.setIndicators(ind); renderIndicators(); };
+    sw.appendChild(b);
+  });
+  const lbl = document.createElement('div');
+  lbl.className = 'small muted';
+  lbl.textContent = t('ind.color');
+  box.append(lbl, sw);
 }
 
 function bindLighting() {
   const onSlide = (el, key, fn) => { el.oninput = () => { const L = state.light; if (L && L[key]) { fn(Number(el.value)); } }; };
-  onSlide($('hueRange'), 'color', (v) => { writeMenu(state.light.color, [v, lightState().sat]); renderLighting(); });
-  onSlide($('satRange'), 'color', (v) => { writeMenu(state.light.color, [lightState().hue, v]); renderLighting(); });
+  $('hueRange').oninput = () => { if (isPerKey() || state.light?.color) pickColor(Number($('hueRange').value), currentColor()[1]); };
+  $('satRange').oninput = () => { if (isPerKey() || state.light?.color) pickColor(currentColor()[0], Number($('satRange').value)); };
+  document.querySelectorAll('#lightModeSeg button').forEach((b) => { b.onclick = () => setLightMode(b.dataset.lm); });
+  // выделение клавиш: щелчок переключает, протягивание мышью выделяет несколько
+  let dragging = false, dragAdd = true;
+  const keyAt = (e) => e.target.closest && e.target.closest('#previewKb .key.paintable');
+  $('previewKb').addEventListener('mousedown', (e) => {
+    const k = keyAt(e);
+    if (!k || !isPerKey()) return;
+    e.preventDefault();
+    const li = Number(k.dataset.led);
+    dragAdd = !state.pk.sel.has(li);
+    dragging = true;
+    if (dragAdd) state.pk.sel.add(li); else state.pk.sel.delete(li);
+    k.classList.toggle('picked', dragAdd);
+    $('previewName').textContent = t('pk.selected', { n: state.pk.sel.size });
+  });
+  $('previewKb').addEventListener('mouseover', (e) => {
+    const k = keyAt(e);
+    if (!dragging || !k) return;
+    const li = Number(k.dataset.led);
+    if (dragAdd) state.pk.sel.add(li); else state.pk.sel.delete(li);
+    k.classList.toggle('picked', dragAdd);
+    $('previewName').textContent = t('pk.selected', { n: state.pk.sel.size });
+  });
+  window.addEventListener('mouseup', () => { dragging = false; });
+  $('pkAll').onclick = () => { state.pk.map.flat().forEach((l) => { if (l >= 0) state.pk.sel.add(l); }); renderPreview(); };
+  $('pkNone').onclick = () => { state.pk.sel.clear(); renderPreview(); };
+  $('pkFill').onclick = () => {
+    const all = [];
+    state.pk.map.flat().forEach((l) => { if (l >= 0) all.push(l); });
+    paintKeys(all, ...state.pk.paint).then(renderPreview);
+  };
   onSlide($('brightRange'), 'bright', (v) => { writeMenu(state.light.bright, v); renderLighting(); });
   onSlide($('speedRange'), 'speed', (v) => { writeMenu(state.light.speed, v); renderLighting(); });
   $('powerToggle').onclick = () => {
@@ -818,7 +1334,7 @@ function bindLighting() {
     if (s.effect !== 0) { localStorage.setItem('lastEffect', String(s.effect)); writeMenu(L.effect, 0); }
     else {
       const last = Number(localStorage.getItem('lastEffect'));
-      const ok = s.opts.some((o) => o[1] === last && last !== 0);
+      const ok = (last === PER_KEY_EFFECT && state.pk) || s.opts.some((o) => o[1] === last && last !== 0);
       writeMenu(L.effect, ok ? last : (s.opts.find((o) => o[1] !== 0) || [0, 1])[1]);
     }
     renderLighting();
@@ -834,7 +1350,7 @@ async function loadMacros() {
     state.macroSize = await kb.getMacroBufferSize();
     if (!state.macroCount || !state.macroSize) throw new Error('0');
     state.macroBuf = await kb.readMacroBuffer(state.macroSize);
-    state.macros = decodeAll(state.macroBuf, state.macroCount);
+    state.macros = restoreSources(decodeAll(state.macroBuf, state.macroCount), state.macroBuf);
     state.macroError = null;
   } catch (e) {
     state.macroCount = 0;
@@ -843,6 +1359,28 @@ async function loadMacros() {
   }
   state.macroSel = Math.min(state.macroSel, Math.max(0, state.macroCount - 1));
   renderMacros();
+}
+
+// ---------- Имена, кириллица, исходные шаги ----------
+const devKey = (name) => `${name}:${state.def?.vendorProductId ?? 0}`;
+const lsGet = (k, d) => { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch { return d; } };
+const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* полон */ } };
+const macroOpts = () => ({ cyrSwitch: localStorage.getItem('cyrSwitch') || 'winspace', cyrLayout: localStorage.getItem('cyrLayout') || (getLang() === 'uk' ? 'uk' : 'ru') });
+const macroName = (i) => lsGet(devKey('macroNames'), {})[i] || '';
+const macroLabel = (i) => macroName(i) || t('mac.title', { n: i });
+const hasCyr = (steps) => (steps || []).some((s) => s.t === 'text' && [...(s.text || '')].some(isCyr));
+
+// Кириллический текст в клавиатуре хранится как нажатия; исходные шаги держим локально, по байтам
+function restoreSources(decoded, buf) {
+  const src = lsGet(devKey('macroSrc'), {});
+  const parts = splitMacros(buf, decoded.length);
+  return decoded.map((steps, i) => src[toHex(parts[i])] || steps);
+}
+function rememberSources() {
+  const map = {};
+  const opts = macroOpts();
+  state.macros.forEach((steps) => { if (hasCyr(steps)) map[toHex(encodeSteps(steps, opts))] = steps; });
+  lsSet(devKey('macroSrc'), map);
 }
 
 const keyName = (code) => {
@@ -881,7 +1419,7 @@ function renderMacroList() {
   state.macros.forEach((steps, i) => {
     const b = el.children[i];
     b.classList.toggle('active', i === state.macroSel);
-    b.querySelector('.m-name').textContent = t('mac.title', { n: i });
+    b.querySelector('.m-name').textContent = macroLabel(i);
     b.querySelector('.m-sum').textContent = macroSummary(steps);
   });
   renderMacroMem();
@@ -889,7 +1427,7 @@ function renderMacroList() {
 
 function renderMacroMem() {
   let used = 0;
-  try { used = encodeAll(state.macros).length; } catch {}
+  try { used = encodeAll(state.macros, macroOpts()).length; } catch {}
   const total = state.macroSize || 1;
   const pct = Math.round(used / total * 100);
   $('macroMem').textContent = state.macroCount ? t('mac.mem', { pct, used, total: state.macroSize }) : '';
@@ -946,13 +1484,13 @@ function renderSteps() {
       const inp = body.querySelector('input');
       inp.value = s.text;
       const check = () => {
-        const bad = /[^\x20-\x7e]/.test(inp.value);
+        const bad = [...new Set(textProblems(inp.value, macroOpts().cyrLayout))];
         let w = body.querySelector('.warn');
-        if (bad && !w) { w = document.createElement('div'); w.className = 'warn'; w.textContent = t('step.latinOnly'); body.appendChild(w); }
-        if (!bad && w) w.remove();
+        if (bad.length && !w) { w = document.createElement('div'); w.className = 'warn'; body.appendChild(w); }
+        if (w) { if (bad.length) w.textContent = t('step.unsupported', { c: bad.join(' ') }); else w.remove(); }
       };
       check();
-      inp.oninput = () => { s.text = inp.value; check(); macroChanged(false); };
+      inp.oninput = () => { const had = hasCyr(steps); s.text = inp.value; check(); macroChanged(false); if (had !== hasCyr(steps)) renderCyrOpts(); };
     } else if (s.t === 'delay') {
       body.innerHTML = `<input type="number" min="0" max="99999" step="10" value="${Number(s.ms) || 0}"> <span class="muted">${esc(t('step.ms'))}</span>`;
       body.querySelector('input').oninput = (e) => { s.ms = Number(e.target.value) || 0; macroChanged(false); };
@@ -1005,7 +1543,10 @@ function renderMacros() {
   msg.classList.toggle('hidden', has || !state.def);
   msg.textContent = t('mac.unsupported', { e: state.macroError || '—' });
   if (!has) return;
-  $('meTitle').textContent = t('mac.title', { n: state.macroSel });
+  const nm = $('meName');
+  if (document.activeElement !== nm) nm.value = macroName(state.macroSel);
+  nm.placeholder = t('mac.title', { n: state.macroSel });
+  renderCyrOpts();
   renderMacroList();
   renderSteps();
   $('recText').textContent = recorder ? t('mac.stop') : t('mac.record');
@@ -1035,9 +1576,54 @@ function macroChanged(rerender = true) {
   macroTimer = setTimeout(saveMacros, 700);
 }
 
+function renderCyrOpts() {
+  const show = hasCyr(state.macros[state.macroSel]);
+  $('cyrOpts').classList.toggle('hidden', !show);
+  if (show) { const o = macroOpts(); $('cyrSwitch').value = o.cyrSwitch; $('cyrLayout').value = o.cyrLayout; }
+}
+
+// Проверка макроса без назначения: проигрываем шаги в окне
+async function testMacro() {
+  const steps = state.macros[state.macroSel] || [];
+  if (!steps.length) return toast(t('mac.empty'));
+  let stop = false;
+  const p = modal(`<h3>${esc(t('mac.testTitle', { n: macroLabel(state.macroSel) }))}</h3><p class="muted small">${esc(t('mac.testInfo'))}</p><div class="mac-sim" id="macSim"></div>`,
+    [{ text: t('common.ok'), value: true, primary: true }]);
+  p.then(() => { stop = true; });
+  const out = $('macSim');
+  const held = new Set();
+  const chip = (txt, cls = '') => { const c = document.createElement('span'); c.className = `sim-chip ${cls}`; c.textContent = txt; out.appendChild(c); out.scrollTop = out.scrollHeight; return c; };
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const caret = document.createElement('i');
+  caret.className = 'sim-caret';
+  out.appendChild(caret);
+  for (const s of steps) {
+    if (stop) break;
+    caret.remove();
+    if (s.t === 'text') {
+      const span = chip('', 'txt');
+      for (const ch of s.text || '') { if (stop) break; span.textContent += ch; await wait(28); }
+    } else if (s.t === 'combo') {
+      const label = stepSummary(s);
+      if ((s.mods || []).length === 0 && s.key === 0x28) out.appendChild(document.createElement('br'));
+      else if ((s.mods || []).length === 0 && s.key === 0x2c) chip(' ', 'txt');
+      else chip(label, 'key');
+      await wait(90);
+    } else if (s.t === 'delay') {
+      const c = chip(`⏱ ${s.ms} ${t('step.ms')}`, 'delay');
+      await wait(Math.min(Number(s.ms) || 0, 3000));
+      c.classList.add('done');
+    } else if (s.t === 'down') { held.add(s.key); chip(`↓ ${MOD_NAME[s.key] || keyName(s.key)}`, 'key hold'); await wait(60); }
+    else { held.delete(s.key); chip(`↑ ${MOD_NAME[s.key] || keyName(s.key)}`, 'key'); await wait(60); }
+    out.appendChild(caret);
+  }
+  if (!stop && held.size) chip(t('mac.testHeld', { k: [...held].map((k) => MOD_NAME[k] || keyName(k)).join(', ') }), 'warn');
+}
+
 async function saveMacros() {
   if (!state.kb || !state.macroCount) return;
-  const bytes = encodeAll(state.macros);
+  const bytes = encodeAll(state.macros, macroOpts());
+  rememberSources();
   if (bytes.length > state.macroSize) {
     $('meSaved').textContent = t('mac.tooBig');
     return status(t('mac.tooBig'), true);
@@ -1168,12 +1754,82 @@ function download(name, text) {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
-function exportBackup() {
-  const data = {
-    app: 'keychron-configurator', version: 2, name: state.def.name, vendorProductId: state.def.vendorProductId,
-    protocol: state.protocol, keymap: state.keymap, encoders: state.encoders, macroSteps: state.macros,
+// Снимок всего состояния клавиатуры (для резервной копии и профилей)
+function snapshot() {
+  const light = {};
+  menuControls(state.def).forEach((c) => {
+    const v = state.menuValues[c.content[0]];
+    if (v !== undefined) light[c.content[0]] = { ch: c.content[1], id: c.content[2], len: c.type === 'color' ? 2 : valueLen(c), v };
+  });
+  return {
+    app: 'keychron-configurator', version: 3, name: state.def.name, vendorProductId: state.def.vendorProductId,
+    protocol: state.protocol, keymap: state.keymap.map((l) => Array.from(l)), encoders: JSON.parse(JSON.stringify(state.encoders)),
+    macroSteps: JSON.parse(JSON.stringify(state.macros)), macroNames: lsGet(devKey('macroNames'), {}),
+    light, ledColors: state.pk ? state.pk.colors.map((c) => c.slice()) : null,
   };
-  download(`${state.def.name.replace(/[^\w-]+/g, '_')}_backup.json`, JSON.stringify(data, null, 1));
+}
+
+// Записать снимок в клавиатуру: только то, что отличается
+async function applySnapshot(data, title) {
+  const { rows, cols } = state.def.matrix;
+  const layers = Math.min(data.keymap.length, state.layers);
+  const prog = progressModal(title);
+  const group = [];
+  let changes = 0;
+  try {
+    const total = layers * rows * cols;
+    let done = 0;
+    for (let l = 0; l < layers; l++) {
+      for (let i = 0; i < rows * cols; i++) {
+        const code = data.keymap[l][i];
+        if (code !== undefined && code !== state.keymap[l][i]) { await writeKey(l, i, code, group); changes++; }
+        if (++done % 20 === 0) prog.set(done / total * 0.8);
+      }
+      for (const [id, pair] of Object.entries((data.encoders || {})[l] || {})) {
+        if (!state.encoders[l] || !state.encoders[l][id]) continue;
+        for (const dir of [0, 1]) if (pair[dir] !== undefined && pair[dir] !== state.encoders[l][id][dir]) { await writeEnc(l, Number(id), dir, pair[dir], group); changes++; }
+      }
+    }
+    pushHistory(group);
+    if (state.macroCount) {
+      let macros = null;
+      if (Array.isArray(data.macroSteps)) macros = data.macroSteps;
+      else if (Array.isArray(data.macros)) macros = data.macros.map((txt) => decodeSteps(encodeMacro(txt || '', state.kc)));
+      if (macros) {
+        state.macros = Array.from({ length: state.macroCount }, (_, i) => JSON.parse(JSON.stringify(macros[i] || [])));
+        if (data.macroNames) lsSet(devKey('macroNames'), data.macroNames);
+        await saveMacros();
+      }
+    }
+    prog.set(0.9);
+    if (data.light) {
+      const chans = new Set();
+      for (const [key, L] of Object.entries(data.light)) {
+        const cur = state.menuValues[key];
+        if (cur === undefined || JSON.stringify(cur) === JSON.stringify(L.v)) continue;
+        const bytes = Array.isArray(L.v) ? L.v : (L.len === 2 ? [L.v >> 8, L.v & 0xff] : [L.v]);
+        await state.kb.setCustomValue(L.ch, L.id, bytes);
+        state.menuValues[key] = L.v;
+        chans.add(L.ch);
+        changes++;
+      }
+      for (const ch of chans) await state.kb.saveCustom(ch).catch(() => {});
+    }
+    if (data.ledColors && state.pk && data.ledColors.length === state.pk.count
+      && JSON.stringify(data.ledColors) !== JSON.stringify(state.pk.colors)) {
+      await state.kb.setLedColors(0, data.ledColors);
+      await state.kb.saveRgb();
+      state.pk.colors = data.ledColors.map((c) => c.slice());
+      changes++;
+    }
+    prog.set(1);
+  } finally { prog.close(); }
+  renderAll();
+  return changes;
+}
+
+function exportBackup() {
+  download(`${state.def.name.replace(/[^\w-]+/g, '_')}_backup.json`, JSON.stringify(snapshot(), null, 1));
 }
 
 async function importBackup(file) {
@@ -1185,44 +1841,89 @@ async function importBackup(file) {
         [{ text: t('common.cancel'), value: false }, { text: t('bk.loadBtn'), value: true, danger: true }]);
       if (!ok) return;
     }
-    const { rows, cols } = state.def.matrix;
-    const prog = progressModal(t('st.writingKeymap'));
-    const layers = Math.min(data.keymap.length, state.layers);
-    let done = 0;
-    try {
-      for (let l = 0; l < layers; l++) {
-        for (let i = 0; i < rows * cols; i++) {
-          const code = data.keymap[l][i];
-          if (code !== undefined && code !== state.keymap[l][i]) {
-            await state.kb.setKeycode(l, Math.floor(i / cols), i % cols, code);
-            state.keymap[l][i] = code;
-          }
-          prog.set(++done / (layers * rows * cols));
-        }
-        for (const [id, pair] of Object.entries((data.encoders || {})[l] || {})) {
-          if (!state.encoders[l] || !state.encoders[l][id]) continue;
-          for (const dir of [0, 1]) {
-            await state.kb.setEncoder(l, Number(id), dir === 1, pair[dir]);
-            state.encoders[l][id][dir] = pair[dir];
-          }
-        }
-      }
-    } finally { prog.close(); }
-    if (state.macroCount) {
-      let macros = null;
-      if (Array.isArray(data.macroSteps)) macros = data.macroSteps;
-      else if (Array.isArray(data.macros)) macros = data.macros.map((txt) => decodeSteps(encodeMacro(txt || '', state.kc)));
-      if (macros) {
-        state.macros = Array.from({ length: state.macroCount }, (_, i) => macros[i] || []);
-        await saveMacros();
-        renderMacros();
-      }
-    }
-    renderKeyboard();
+    await applySnapshot(data, t('st.writingKeymap'));
     status(t('bk.loaded'), false, true);
   } catch (e) {
     status(t('st.error', { e: e.message }), true);
   }
+}
+
+// ================= Профили =================
+const profiles = () => lsGet(devKey('profiles'), []);
+const saveProfiles = (list) => lsSet(devKey('profiles'), list);
+const activeProfile = () => localStorage.getItem(devKey('activeProfile')) || '';
+
+function renderProfiles() {
+  if (!state.def) return;
+  const list = profiles();
+  const act = activeProfile();
+  const sel = $('profileSel');
+  sel.classList.toggle('hidden', !list.length);
+  sel.innerHTML = `<option value="" disabled ${act && list.some((p) => p.id === act) ? '' : 'selected'}>${esc(t('prof.pick'))}</option>`
+    + list.map((p) => `<option value="${p.id}" ${p.id === act ? 'selected' : ''}>${esc(p.name)}</option>`).join('');
+  const el = $('profileList');
+  el.innerHTML = list.length ? '' : `<p class="muted small">${esc(t('prof.none'))}</p>`;
+  list.forEach((p) => {
+    const row = document.createElement('div');
+    row.className = 'prof' + (p.id === act ? ' active' : '');
+    row.innerHTML = `<div class="prof-info"><b>${esc(p.name)}</b><span class="muted small">${esc(t('prof.saved', { d: new Date(p.date).toLocaleString(getLang()) }))}</span></div>
+      <div class="row">
+        <button class="${p.id === act ? 'ghost' : 'primary'}" data-a="apply">${esc(t(p.id === act ? 'prof.reapply' : 'prof.apply'))}</button>
+        <button class="ghost" data-a="update" title="${esc(t('prof.updateHint'))}">${esc(t('prof.update'))}</button>
+        <button class="ghost" data-a="rename">${esc(t('prof.rename'))}</button>
+        <button class="ghost danger-text" data-a="del">✕</button>
+      </div>`;
+    row.onclick = async (e) => {
+      const a = e.target.closest('button')?.dataset.a;
+      if (a === 'apply') applyProfile(p.id);
+      else if (a === 'update') {
+        const ok = await modal(`<p>${esc(t('prof.updateConfirm', { n: p.name }))}</p>`, [{ text: t('common.cancel'), value: false }, { text: t('prof.update'), value: true, primary: true }]);
+        if (!ok) return;
+        const l = profiles(); const q = l.find((x) => x.id === p.id); q.data = snapshot(); q.date = Date.now(); saveProfiles(l);
+        localStorage.setItem(devKey('activeProfile'), p.id); renderProfiles(); toast(t('prof.updated'));
+      } else if (a === 'rename') {
+        const name = await askName(p.name);
+        if (!name) return;
+        const l = profiles(); l.find((x) => x.id === p.id).name = name; saveProfiles(l); renderProfiles();
+      } else if (a === 'del') {
+        const ok = await modal(`<p>${esc(t('prof.delConfirm', { n: p.name }))}</p>`, [{ text: t('common.cancel'), value: false }, { text: t('prof.del'), value: true, danger: true }]);
+        if (!ok) return;
+        saveProfiles(profiles().filter((x) => x.id !== p.id));
+        if (activeProfile() === p.id) localStorage.removeItem(devKey('activeProfile'));
+        renderProfiles();
+      }
+    };
+    el.appendChild(row);
+  });
+}
+
+async function askName(def = '') {
+  return modal(`<h3>${esc(t('prof.name'))}</h3><input id="profName" maxlength="32" value="${esc(def)}" placeholder="${esc(t('prof.namePh'))}" style="width:100%">`,
+    [{ text: t('common.cancel'), value: null }, { text: t('common.ok'), value: () => $('profName').value.trim() || null, primary: true }])
+    .finally(() => {});
+}
+
+async function saveNewProfile() {
+  const name = await (async () => { const p = askName(); setTimeout(() => $('profName')?.focus(), 30); return p; })();
+  if (!name) return;
+  const l = profiles();
+  const id = `p${Date.now().toString(36)}`;
+  l.push({ id, name, date: Date.now(), data: snapshot() });
+  saveProfiles(l);
+  localStorage.setItem(devKey('activeProfile'), id);
+  renderProfiles();
+  toast(t('prof.created', { n: name }));
+}
+
+async function applyProfile(id) {
+  const p = profiles().find((x) => x.id === id);
+  if (!p) return;
+  try {
+    const n = await applySnapshot(p.data, t('prof.applying', { n: p.name }));
+    localStorage.setItem(devKey('activeProfile'), id);
+    renderProfiles();
+    status(t('prof.applied', { n: p.name, c: n }), false, true);
+  } catch (e) { status(t('st.error', { e: e.message }), true); renderProfiles(); }
 }
 
 // ================= Обновления =================
@@ -1249,9 +1950,43 @@ function renderUpdate() {
   }
 }
 
+// ================= Что нового и подсказки =================
+const CHANGES = {
+  '0.3.0': ['chg.030.1', 'chg.030.2', 'chg.030.3', 'chg.030.4', 'chg.030.5', 'chg.030.6', 'chg.030.7', 'chg.030.8'],
+};
+async function welcome(v) {
+  const last = localStorage.getItem('lastVersion');
+  localStorage.setItem('lastVersion', v);
+  if (!last) { if (!localStorage.getItem('toured')) showTour(); return; }
+  if (last !== v && CHANGES[v]) showChanges(v);
+}
+function showChanges(v) {
+  return modal(`<h3>${esc(t('chg.title', { v }))}</h3><ul class="chg">${CHANGES[v].map((k) => `<li>${esc(t(k))}</li>`).join('')}</ul>`,
+    [{ text: t('chg.ok'), value: true, primary: true }]);
+}
+const TOUR = ['tour.1', 'tour.2', 'tour.3', 'tour.4', 'tour.5', 'tour.6'];
+async function showTour() {
+  localStorage.setItem('toured', '1');
+  for (let i = 0; i < TOUR.length; i++) {
+    const [title, text] = t(TOUR[i]).split('|');
+    const dots = TOUR.map((_, j) => `<i class="${j === i ? 'on' : ''}"></i>`).join('');
+    const r = await modal(`<div class="tour"><div class="tour-dots">${dots}</div><h3>${esc(title)}</h3><p>${esc(text)}</p></div>`,
+      [{ text: t('tour.skip'), value: 'skip' }, { text: i === TOUR.length - 1 ? t('tour.done') : t('tour.next'), value: 'next', primary: true }]);
+    if (r === 'skip') break;
+  }
+}
+
+// ================= Масштаб интерфейса =================
+const SCALES = [90, 100, 110, 125, 150];
+function applyScale() {
+  const v = Number(localStorage.getItem('uiScale')) || 100;
+  document.body.style.zoom = v === 100 ? '' : String(v / 100);
+  document.querySelectorAll('#scaleSeg button').forEach((b) => b.classList.toggle('active', Number(b.dataset.scale) === v));
+}
+
 function setupUpdates() {
   if (!api) return;
-  api.version().then((v) => { $('appVersion').textContent = `v${v}`; });
+  api.version().then((v) => { $('appVersion').textContent = `v${v}`; startupDone.then(() => welcome(v)); });
   api.onUpdateStatus((s) => { lastUpdate = s; renderUpdate(); });
   $('updateInstallBtn').onclick = () => api.installUpdate();
   $('checkUpdates').onclick = () => api.checkUpdates();
@@ -1265,6 +2000,10 @@ function setupUpdates() {
 
 // ================= События =================
 function bind() {
+  initTester({
+    state, $, t, esc, toast, getLang, keyIndex, layoutSize, fitUnit, placeKey, keysForHid0,
+    getTab: () => currentTab,
+  });
   document.querySelectorAll('#tabs button').forEach((b) => { b.onclick = () => showTab(b.dataset.tab); });
   $('tabs').classList.add('disabled');
   $('connectBtn').onclick = async () => {
@@ -1285,6 +2024,14 @@ function bind() {
   $('hexApply').onclick = applyHex;
   $('setTrns').onclick = () => assign(1, false);
   $('setNone').onclick = () => assign(0, false);
+  $('undoBtn').onclick = undo;
+  $('diffBtn').onclick = () => { state.diff = !state.diff; renderKeyboard(); renderKmTools(); };
+  $('copyLayerBtn').onclick = copyLayer;
+  $('resetLayerBtn').onclick = () => resetLayer();
+  $('snapBtn').onclick = async () => {
+    const ok = await modal(`<p>${esc(t('snap.confirm'))}</p>`, [{ text: t('common.cancel'), value: false }, { text: t('snap.save'), value: true, primary: true }]);
+    if (ok) { saveFactory('manual'); renderKeyboard(); renderKmTools(); toast(t('snap.saved')); }
+  };
   $('assignCancel').onclick = () => { state.pendingCode = null; renderAssignBanner(); };
 
   // Макросы
@@ -1304,6 +2051,17 @@ function bind() {
       if (last) { last.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); last.querySelector('input,select')?.focus(); }
     };
   });
+  $('macroTestBtn').onclick = testMacro;
+  $('meName').oninput = (e) => {
+    const names = lsGet(devKey('macroNames'), {});
+    const v = e.target.value.trim();
+    if (v) names[state.macroSel] = v; else delete names[state.macroSel];
+    lsSet(devKey('macroNames'), names);
+    renderMacroList();
+  };
+  $('meName').onkeydown = (e) => { if (e.key === 'Enter') e.target.blur(); };
+  $('cyrSwitch').onchange = (e) => { localStorage.setItem('cyrSwitch', e.target.value); macroChanged(); };
+  $('cyrLayout').onchange = (e) => { localStorage.setItem('cyrLayout', e.target.value); macroChanged(); };
   $('macroClear').onclick = () => { stopRecording(); state.macros[state.macroSel] = []; macroChanged(); };
   $('assignMacroBtn').onclick = () => {
     stopRecording();
@@ -1325,9 +2083,29 @@ function bind() {
     b.onclick = () => { prefs.theme = b.dataset.theme; localStorage.setItem('theme', prefs.theme); applyLook(); };
   });
   document.querySelectorAll('#langSeg button').forEach((b) => { b.onclick = () => changeLang(b.dataset.lang); });
+  $('scaleSeg').innerHTML = SCALES.map((v) => `<button data-scale="${v}">${v}%</button>`).join('');
+  document.querySelectorAll('#scaleSeg button').forEach((b) => {
+    b.onclick = () => { localStorage.setItem('uiScale', b.dataset.scale); applyScale(); if (state.def) requestAnimationFrame(() => { renderKeyboard(); renderPreview(); }); };
+  });
+  applyScale();
+  window.addEventListener('keydown', (e) => {
+    if (!(e.ctrlKey || e.metaKey) || !['Equal', 'Minus', 'Digit0', 'NumpadAdd', 'NumpadSubtract', 'Numpad0'].includes(e.code)) return;
+    e.preventDefault();
+    const cur = Number(localStorage.getItem('uiScale')) || 100;
+    let i = SCALES.indexOf(cur); if (i < 0) i = 1;
+    if (e.code === 'Digit0' || e.code === 'Numpad0') i = 1;
+    else i = Math.max(0, Math.min(SCALES.length - 1, i + (e.code === 'Equal' || e.code === 'NumpadAdd' ? 1 : -1)));
+    localStorage.setItem('uiScale', String(SCALES[i]));
+    applyScale();
+  });
+  $('tourBtn').onclick = showTour;
+  $('changesBtn').onclick = () => showChanges('0.3.0');
+  $('fwCheck').onclick = () => checkFirmware(true);
 
   // Резервная копия
   $('exportBtn').onclick = exportBackup;
+  $('profileNew').onclick = saveNewProfile;
+  $('profileSel').onchange = (e) => { if (e.target.value) applyProfile(e.target.value); };
   $('importBtn').onclick = () => $('importFile').click();
   $('importFile').onchange = (e) => { if (e.target.files[0]) importBackup(e.target.files[0]); e.target.value = ''; };
 
@@ -1353,6 +2131,7 @@ function bind() {
     const ok = await modal(`<p>${esc(t('set.resetConfirm'))}</p>`,
       [{ text: t('common.cancel'), value: false }, { text: t('set.resetBtn'), value: true, danger: true }]);
     if (!ok) return;
+    localStorage.setItem(`pendingFactory:${state.def.vendorProductId}`, '1');
     await state.kb.resetToFactory();
     status(t('set.resetDone'), false, true);
     await disconnect();
@@ -1402,6 +2181,8 @@ renderConnection();
 bind();
 setupUpdates();
 showTab('keymap');
-autoConnect();
+let startupResolve;
+const startupDone = new Promise((r) => { startupResolve = r; });
+autoConnect().catch(() => {}).finally(() => setTimeout(startupResolve, 300));
 
 window.__state = state; // для отладки из DevTools

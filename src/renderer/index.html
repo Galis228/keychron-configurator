@@ -18,6 +18,7 @@
       <button data-tab="keymap" class="active"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.01M11 10h.01M15 10h.01M8 14h8"/></svg><span data-i18n="nav.keymap"></span></button>
       <button data-tab="macros"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M5 12h9M5 17h6"/><path d="m16 15 3 2-3 2"/></svg><span data-i18n="nav.macros"></span></button>
       <button data-tab="lighting"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M5.6 18.4 7 17M17 7l1.4-1.4"/></svg><span data-i18n="nav.lighting"></span></button>
+      <button data-tab="test"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="m8 12 2.5 2.5L16 9"/></svg><span data-i18n="nav.test"></span></button>
       <button data-tab="settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 18a8 8 0 1 1 16 0"/><path d="m12 18 4-6"/></svg><span data-i18n="nav.settings"></span></button>
       <button data-tab="backup"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16v12H4z"/><path d="M4 7l2-3h12l2 3M10 12h4"/></svg><span data-i18n="nav.backup"></span></button>
     </nav>
@@ -35,6 +36,7 @@
         <div class="muted small" id="deviceSub"></div>
       </div>
       <div class="top-actions">
+        <select id="profileSel" class="profile-sel hidden" data-i18n-title="prof.quick"></select>
         <span class="chip hidden" id="pollChip"></span>
         <button id="connectBtn" class="primary" data-i18n="dev.connect"></button>
         <button id="disconnectBtn" class="ghost hidden" data-i18n="dev.disconnect"></button>
@@ -70,7 +72,16 @@
       <!-- ================= Раскладка ================= -->
       <section id="tab-keymap" class="tab hidden">
         <div class="keymap-layout">
-          <div class="layers" id="layers"></div>
+          <div class="layer-bar">
+            <div class="layers" id="layers"></div>
+            <div class="km-tools">
+              <button class="ghost" id="undoBtn" data-i18n-title="km.undoHint"><span data-i18n="km.undo"></span></button>
+              <button class="ghost" id="diffBtn" data-i18n="km.diff"></button>
+              <button class="ghost" id="copyLayerBtn" data-i18n="km.copyLayer"></button>
+              <button class="ghost" id="resetLayerBtn" data-i18n="km.resetLayer"></button>
+            </div>
+            <div class="km-info hidden" id="kmInfo"></div>
+          </div>
           <div class="legend">
             <span><i style="--c: var(--c-basic)"></i><span data-i18n="legend.basic"></span></span>
             <span><i style="--c: var(--c-mod)"></i><span data-i18n="legend.mod"></span></span>
@@ -119,6 +130,7 @@
               <label class="field"><span data-i18n="adv.key"></span> <select id="advKey"></select></label>
               <button id="advApply" class="primary" data-i18n="adv.apply"></button>
             </div>
+            <div class="insp-factory hidden" id="inspFactory"></div>
             <div class="insp-foot">
               <button id="setTrns" class="ghost" data-i18n="insp.trns"></button>
               <button id="setNone" class="ghost" data-i18n="insp.disable"></button>
@@ -145,17 +157,24 @@
           <div class="card macro-editor">
             <div class="me-head">
               <div>
-                <h2 id="meTitle"></h2>
+                <input id="meName" class="me-name" maxlength="32" spellcheck="false" data-i18n-title="mac.rename">
                 <div class="muted small" id="meSaved"></div>
               </div>
               <div class="row">
                 <button id="recBtn" class="rec"><span class="rec-dot"></span><span id="recText" data-i18n="mac.record"></span></button>
+                <button id="macroTestBtn" class="ghost" data-i18n="mac.test"></button>
                 <button id="assignMacroBtn" class="primary" data-i18n="mac.assign"></button>
               </div>
             </div>
             <div class="rec-opts" id="recOpts">
               <label><input type="checkbox" id="recDelays"> <span data-i18n="mac.recDelays"></span></label>
               <span class="muted small" data-i18n="mac.recHint"></span>
+            </div>
+            <div class="cyr-opts hidden" id="cyrOpts">
+              <span data-i18n="cyr.label"></span>
+              <select id="cyrSwitch"><option value="winspace">Win+Space</option><option value="altshift">Alt+Shift</option><option value="ctrlshift">Ctrl+Shift</option></select>
+              <select id="cyrLayout"><option value="ru">Русская</option><option value="uk">Українська</option></select>
+              <span class="muted small" data-i18n="cyr.hint"></span>
             </div>
             <ol class="steps" id="steps"></ol>
             <div class="empty-steps muted hidden" id="stepsEmpty" data-i18n="mac.emptySteps"></div>
@@ -187,6 +206,10 @@
                 <h2 data-i18n="light.title"></h2>
                 <div class="muted small" data-i18n="light.sub"></div>
               </div>
+              <div class="seg hidden" id="lightModeSeg">
+                <button data-lm="fx" data-i18n="light.modeFx"></button>
+                <button data-lm="pk" data-i18n="light.modePk"></button>
+              </div>
               <div class="row" id="powerWrap">
                 <span id="powerText"></span>
                 <button class="toggle" id="powerToggle" aria-label="power"><span></span></button>
@@ -194,6 +217,14 @@
             </div>
             <div class="kb-card preview-card">
               <div class="preview-head small muted"><span id="previewName"></span><span id="previewInfo"></span></div>
+              <div class="pk-tools hidden" id="pkTools">
+                <span class="small" data-i18n="pk.hint"></span>
+                <span class="row">
+                  <button class="ghost" id="pkAll" data-i18n="pk.all"></button>
+                  <button class="ghost" id="pkNone" data-i18n="pk.none"></button>
+                  <button class="ghost" id="pkFill" data-i18n="pk.fill"></button>
+                </span>
+              </div>
               <div class="keyboard preview" id="previewKb"></div>
             </div>
             <div class="eyebrow" data-i18n="light.effect"></div>
@@ -224,11 +255,60 @@
               <input type="range" id="speedRange" min="0" max="255">
             </label>
             <div id="extraMenus"></div>
+            <div id="indicatorBox" class="hidden"></div>
           </aside>
         </div>
       </section>
 
       <!-- ================= Настройки ================= -->
+      <section id="tab-test" class="tab hidden">
+        <div class="test-top">
+          <div class="seg" id="testModeSeg">
+            <button data-tm="keys" class="active" data-i18n="test.modeKeys"></button>
+            <button data-tm="type" data-i18n="test.modeType"></button>
+          </div>
+          <div class="test-actions" id="keysActions">
+            <label class="switch-line" data-i18n-title="test.matrixHint"><span data-i18n="test.matrix"></span><button class="toggle" id="matrixToggle" aria-label="matrix"><span></span></button></label>
+            <span class="muted small" id="testCount"></span>
+            <button class="ghost danger-ghost" id="testRepeat" data-i18n="test.repeat"></button>
+          </div>
+        </div>
+
+        <div class="card kb-card test-kb-card">
+          <div class="type-box hidden" id="typeBox">
+            <div class="type-opts">
+              <div class="seg" id="typeSrcSeg">
+                <button data-src="time" class="active" data-i18n="type.time"></button>
+                <button data-src="words" data-i18n="type.words"></button>
+                <button data-src="lit" data-i18n="type.lit"></button>
+              </div>
+              <select id="typeLang"><option value="ru">Русский</option><option value="uk">Українська</option><option value="en">English</option></select>
+              <select id="typeLen" class="hidden"><option value="15">15</option><option value="30" selected>30</option><option value="60">60</option></select>
+              <button class="ghost" id="typeNew" data-i18n="type.new"></button>
+              <span class="type-live" id="typeLive"></span>
+            </div>
+            <div class="type-text" id="typeText" tabindex="0"></div>
+            <div class="muted small type-src" id="typeSrc"></div>
+          </div>
+          <div class="keyboard" id="testKb"></div>
+          <p class="muted small test-hint" id="testHint"></p>
+        </div>
+
+        <div class="test-bottom">
+          <div class="card sound-card" id="soundCard">
+            <div class="row between">
+              <h3 data-i18n="snd.title"></h3>
+              <button class="toggle" id="soundToggle" aria-label="sound"><span></span></button>
+            </div>
+            <p class="muted small" data-i18n="snd.hint"></p>
+            <label class="slider"><span data-i18n="snd.volume"></span><input type="range" id="soundVol" min="0" max="100" value="60"></label>
+            <div class="sound-grid" id="soundGrid"></div>
+          </div>
+          <div class="card type-result hidden" id="typeResult"></div>
+          <div class="card type-history hidden" id="typeHistory"></div>
+        </div>
+      </section>
+
       <section id="tab-settings" class="tab hidden">
         <div class="settings-grid">
           <div class="card">
@@ -245,11 +325,19 @@
               <button data-theme="light" data-i18n="theme.light"></button>
               <button data-theme="system" data-i18n="theme.system"></button>
             </div>
+            <div class="field-label" data-i18n="set.accent"></div>
+            <div class="accent-row" id="accentRow"></div>
             <div class="field-label" data-i18n="set.lang"></div>
             <div class="seg" id="langSeg">
               <button data-lang="uk">Українська</button>
               <button data-lang="ru">Русский</button>
               <button data-lang="en">English</button>
+            </div>
+            <div class="field-label" data-i18n="set.scale"></div>
+            <div class="seg" id="scaleSeg"></div>
+            <div class="row help-row">
+              <button class="ghost" id="tourBtn" data-i18n="tour.again"></button>
+              <button class="ghost" id="changesBtn" data-i18n="chg.show"></button>
             </div>
           </div>
 
@@ -278,13 +366,22 @@
           <div class="card needs-kb">
             <h3 data-i18n="set.service"></h3>
             <div class="row"><button id="factoryReset" class="danger" data-i18n="set.reset"></button></div>
+            <div class="row"><button id="snapBtn" data-i18n="snap.save"></button></div>
+            <p class="muted small" id="snapInfo"></p>
             <p class="muted small" id="fwInfo"></p>
+            <div class="row"><button id="fwCheck" class="ghost" data-i18n="fw.check"></button></div>
+            <div class="small fw-latest" id="fwLatest"></div>
           </div>
         </div>
       </section>
 
       <!-- ================= Резервная копия ================= -->
       <section id="tab-backup" class="tab hidden">
+        <div class="card narrow">
+          <div class="row between"><h3 data-i18n="prof.title"></h3><button id="profileNew" class="primary" data-i18n="prof.new"></button></div>
+          <p class="muted small" data-i18n="prof.hint"></p>
+          <div class="prof-list" id="profileList"></div>
+        </div>
         <div class="card narrow">
           <h3 data-i18n="bk.title"></h3>
           <div class="row">
