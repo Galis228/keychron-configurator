@@ -1,5 +1,6 @@
 'use strict';
-import { Keyboard, listKeyboards, requestKeyboard, POLL_RATES, PER_KEY_EFFECT } from './protocol.js';
+import { Keyboard, listKeyboards, requestKeyboard, POLL_RATES, PER_KEY_EFFECT, MIX_EFFECT, MIX_NO_COLOR } from './protocol.js';
+import { ScreenSync, rgbToHsv, areaColor } from './screensync.js';
 import { KeycodeSet, hex } from './keycodes.js';
 import { evalShowIf } from './showif.js';
 import { encodeMacro } from './macros.js';
@@ -317,6 +318,7 @@ function renderAll() {
 
 async function disconnect() {
   stopRecording();
+  if (screen.running) await stopScreen();
   if (state.kb) { try { await state.kb.close(); } catch {} }
   state.kb = null;
   state.def = null;
@@ -871,13 +873,34 @@ async function loadPerKey() {
     const fav = SWATCHES[0];
     state.pk = { count, map, colors, sel: new Set(), paint: [fav[1], fav[2]] };
   } catch { state.pk = null; }
+  state.mix = null;
+  if (state.pk) {
+    try {
+      const info = await kb.getMixInfo();
+      if (info.regions > 0 && info.regions <= 8 && info.effects > 0 && info.effects <= 8) {
+        const map = await kb.getLedRegions(state.pk.count);
+        const zones = [];
+        for (let r = 0; r < info.regions; r++) zones.push(await kb.getMixConf(r, info.effects));
+        state.mix = { regions: info.regions, effects: info.effects, map: map.map((v) => Math.min(v, info.regions - 1)), zones, zone: 0, step: 0 };
+      }
+    } catch { state.mix = null; }
+  }
   try {
     const ind = await kb.getIndicators();
     if (ind.support & 0x07) state.ind = ind;
   } catch { state.ind = null; }
 }
 
-const isPerKey = () => !!state.pk && state.light && state.light.effect && state.menuValues[state.light.effect.content[0]] === PER_KEY_EFFECT;
+const curEffect = () => (state.light && state.light.effect ? state.menuValues[state.light.effect.content[0]] : undefined);
+const isPerKey = () => !!state.pk && curEffect() === PER_KEY_EFFECT;
+const isMix = () => !!state.mix && curEffect() === MIX_EFFECT;
+// Какой режим вкладки подсветки открыт: эффекты, свои цвета, зоны или «как на экране»
+function lightUi() {
+  if (isMix()) return 'zones';
+  if (isPerKey()) return state.lightUi === 'screen' || screen.running ? 'screen' : 'pk';
+  return 'fx';
+}
+const isPainting = () => lightUi() === 'pk';
 const ledOf = (k) => (state.pk && state.pk.map[k.row] ? state.pk.map[k.row][k.col] ?? -1 : -1);
 
 // HSV (0..255) -> CSS rgb
@@ -890,33 +913,43 @@ function hsvCss(h, s, v, bright = 1) {
 }
 
 let pkSaveTimer = null;
+// Записать в клавиатуру цвета указанных светодиодов из state.pk.colors (подряд идущие — пачками)
+async function pushLeds(leds, save = true) {
+  const pk = state.pk;
+  if (!pk || !leds.length || !state.kb) return;
+  const sorted = [...new Set(leds)].sort((a, b) => a - b);
+  let start = sorted[0], run = [pk.colors[start]];
+  for (let i = 1; i <= sorted.length; i++) {
+    if (i < sorted.length && sorted[i] === sorted[i - 1] + 1) { run.push(pk.colors[sorted[i]]); continue; }
+    await state.kb.setLedColors(start, run);
+    if (i < sorted.length) { start = sorted[i]; run = [pk.colors[start]]; }
+  }
+  if (save) {
+    clearTimeout(pkSaveTimer);
+    pkSaveTimer = setTimeout(() => state.kb && state.kb.saveRgb().catch(() => {}), 700);
+  }
+}
+
 async function paintKeys(leds, h, sat) {
   const pk = state.pk;
   if (!pk || !leds.length) return;
   leds.forEach((l) => { pk.colors[l] = [h, sat, 255]; });
-  // отправляем подряд идущие светодиоды пачками
-  const sorted = [...new Set(leds)].sort((a, b) => a - b);
-  try {
-    let start = sorted[0], run = [pk.colors[start]];
-    for (let i = 1; i <= sorted.length; i++) {
-      if (i < sorted.length && sorted[i] === sorted[i - 1] + 1) { run.push(pk.colors[sorted[i]]); continue; }
-      await state.kb.setLedColors(start, run);
-      if (i < sorted.length) { start = sorted[i]; run = [pk.colors[start]]; }
-    }
-    clearTimeout(pkSaveTimer);
-    pkSaveTimer = setTimeout(() => state.kb && state.kb.saveRgb().catch(() => {}), 700);
-  } catch (e) { status(t('st.error', { e: e.message }), true); }
+  try { await pushLeds(leds); } catch (e) { status(t('st.error', { e: e.message }), true); }
 }
 
 async function setLightMode(mode) {
   const L = state.light;
   if (!L || !L.effect || !state.pk) return;
-  if (mode === 'pk' && !isPerKey()) {
-    const cur = state.menuValues[L.effect.content[0]];
-    if (cur && cur !== PER_KEY_EFFECT) localStorage.setItem('lastEffect', String(cur));
+  if (mode !== 'screen' && screen.running) await stopScreen();
+  state.lightUi = mode;
+  const cur = state.menuValues[L.effect.content[0]];
+  if (cur && cur !== PER_KEY_EFFECT && cur !== MIX_EFFECT) localStorage.setItem('lastEffect', String(cur));
+  if ((mode === 'pk' || mode === 'screen') && !isPerKey()) {
     writeMenu(L.effect, PER_KEY_EFFECT);
     try { await state.kb.setPerKeyEffect(0); await state.kb.saveRgb(); } catch {}
-  } else if (mode === 'fx' && isPerKey()) {
+  } else if (mode === 'zones' && state.mix && !isMix()) {
+    writeMenu(L.effect, MIX_EFFECT);
+  } else if (mode === 'fx' && (isPerKey() || isMix())) {
     const s = lightState();
     const last = Number(localStorage.getItem('lastEffect'));
     writeMenu(L.effect, s.opts.some((o) => o[1] === last && last !== 0) ? last : 1);
@@ -926,7 +959,14 @@ async function setLightMode(mode) {
 
 // Выбор цвета: в режиме своих цветов красит выделенные клавиши, иначе меняет цвет эффекта
 function pickColor(h, sat) {
-  if (isPerKey()) {
+  const ui = lightUi();
+  if (ui === 'screen') return;
+  if (ui === 'zones') {
+    const st = mixStep();
+    if (!st) { toast(t('zone.addFirst')); return; }
+    st.hue = h; st.sat = sat;
+    saveZone(state.mix.zone);
+  } else if (isPerKey()) {
     state.pk.paint = [h, sat];
     if (!state.pk.sel.size) toast(t('pk.selectFirst'));
     paintKeys([...state.pk.sel], h, sat);
@@ -937,6 +977,7 @@ function pickColor(h, sat) {
 }
 
 function currentColor() {
+  if (lightUi() === 'zones') { const st = mixStep(); return st ? [st.hue, st.sat] : [0, 0]; }
   if (isPerKey()) return state.pk.paint;
   const s = lightState();
   return [s.hue, s.sat];
@@ -1017,7 +1058,7 @@ function lightState() {
   const bmax = L.bright && L.bright.options ? L.bright.options[1] : 255;
   const smax = L.speed && L.speed.options ? L.speed.options[1] : 255;
   return {
-    effect, opts, name: cur ? cur[0] : '', mode: effect === PER_KEY_EFFECT && state.pk ? 'perkey' : (L.effect ? modeFor(cur ? cur[0] : '') : 'solid'),
+    effect, opts, name: cur ? cur[0] : '', mode: effect === PER_KEY_EFFECT && state.pk ? 'perkey' : effect === MIX_EFFECT && state.mix ? 'zones' : (L.effect ? modeFor(cur ? cur[0] : '') : 'solid'),
     usesColor: effectUsesColor(effect),
     hue: color[0], sat: color[1], bright: v(L.bright, bmax) / bmax, speed: v(L.speed, smax / 2) / smax,
   };
@@ -1077,6 +1118,8 @@ function renderPreview() {
   const card = el.parentElement;
   if (!card.clientWidth) return;
   const s = lightState();
+  const ui = lightUi();
+  const zoneSteps = s.mode === 'zones' ? state.mix.zones.map((z, r) => z[zoneStepNow(r)]) : [];
   const keys = state.def.layouts.keys;
   const { maxX, maxY } = layoutSize(keys);
   // предпросмотр не выше трети окна, чтобы эффекты помещались на один экран
@@ -1092,31 +1135,51 @@ function renderPreview() {
     div.className = 'key';
     if (k.ei !== undefined) div.classList.add('knob');
     placeKey(div, k, U);
-    let led;
+    let led, anim = s.mode, zone = -1;
+    const li = ledOf(k);
     if (s.mode === 'perkey') {
-      const li = ledOf(k);
       const c = li >= 0 ? state.pk.colors[li] : null;
       led = c && c[2] ? hsvCss(c[0], c[1], c[2], s.bright) : null;
       if (li >= 0) {
-        div.classList.add('paintable');
-        if (state.pk.sel.has(li)) div.classList.add('picked');
         div.dataset.led = li;
+        if (ui === 'pk') {
+          div.classList.add('paintable');
+          if (state.pk.sel.has(li)) div.classList.add('picked');
+        }
+      }
+    } else if (s.mode === 'zones') {
+      if (li >= 0) {
+        zone = state.mix.map[li] ?? 0;
+        const st = zoneSteps[zone];
+        div.classList.add('paintable');
+        div.dataset.led = li;
+        if (st) {
+          anim = modeFor(effectLabel(st.effect));
+          const zs = { ...s, hue: st.hue, sat: st.sat, usesColor: !MIX_NO_COLOR.has(st.effect), speed: st.speed / 255 };
+          led = ledFor(anim, zs, x, y, i, label);
+        }
       }
     } else led = ledFor(s.mode, s, x, y, i, label);
     div.innerHTML = `<div class="cap">${esc(label)}</div>`;
+    if (zone >= 0) {
+      div.insertAdjacentHTML('beforeend', `<span class="zbadge z${zone}">${zone + 1}</span>`);
+      if (zone === state.mix.zone) div.classList.add('zone-cur');
+    }
     if (led) {
       div.classList.add('lit');
       div.style.setProperty('--led', led);
-      const a = animFor(s.mode, x, y, i);
+      const a = animFor(anim, x, y, i);
       if (a) div.querySelector('.cap').style.animation = a;
     }
     el.appendChild(div);
   });
   el.style.width = `${maxX * U}px`;
   el.style.height = `${maxY * U}px`;
-  el.classList.toggle('paint', s.mode === 'perkey');
-  $('pkTools').classList.toggle('hidden', s.mode !== 'perkey');
-  $('previewName').textContent = s.mode === 'perkey' ? t('pk.selected', { n: state.pk.sel.size })
+  el.classList.toggle('paint', ui === 'pk' || ui === 'zones');
+  $('pkTools').classList.toggle('hidden', ui !== 'pk');
+  $('previewName').textContent = ui === 'pk' ? t('pk.selected', { n: state.pk.sel.size })
+    : ui === 'zones' ? t('zone.preview', { n: state.mix.zone + 1 })
+    : ui === 'screen' ? t(screen.running ? 'scr.previewOn' : 'scr.previewOff')
     : t('light.preview', { name: s.mode === 'off' ? t('light.off') : effectName(s.name || 'Solid Color') });
   $('previewInfo').textContent = t('light.info', { b: Math.round(s.bright * 100), s: Math.round(s.speed * 100) });
 }
@@ -1145,15 +1208,23 @@ function renderLighting() {
   $('powerText').textContent = on ? t('light.on') : t('light.off');
 
   // Режим: эффекты или свои цвета клавиш
-  const pkMode = s.mode === 'perkey';
+  const ui = lightUi();
+  const pkMode = ui !== 'fx';
   $('lightModeSeg').classList.toggle('hidden', !state.pk || !L.effect);
-  document.querySelectorAll('#lightModeSeg button').forEach((b) => b.classList.toggle('active', (b.dataset.lm === 'pk') === pkMode));
+  document.querySelectorAll('#lightModeSeg button').forEach((b) => {
+    b.classList.toggle('active', b.dataset.lm === ui);
+    if (b.dataset.lm === 'zones') b.classList.toggle('hidden', !state.mix);
+  });
+  $('zonePanel').classList.toggle('hidden', ui !== 'zones');
+  $('screenPanel').classList.toggle('hidden', ui !== 'screen');
+  if (ui === 'zones') renderZones();
+  if (ui === 'screen') renderScreenPanel();
 
   // Эффекты
   const fx = $('effects');
   fx.previousElementSibling.classList.toggle('hidden', !L.effect || pkMode);
   fx.classList.toggle('hidden', pkMode);
-  const list = s.opts.filter((o) => o[1] !== 0 && o[1] !== PER_KEY_EFFECT);
+  const list = s.opts.filter((o) => o[1] !== 0 && o[1] !== PER_KEY_EFFECT && o[1] !== MIX_EFFECT);
   const sig = list.map((o) => o.join(':')).join('|') + getLang();
   if (fx.dataset.sig !== sig) {
     fx.dataset.sig = sig;
@@ -1176,13 +1247,16 @@ function renderLighting() {
   });
 
   // Цвет
-  const colorOn = pkMode || visible(L.color);
+  const zst = ui === 'zones' ? mixStep() : null;
+  const colorOn = ui === 'pk' || (ui === 'zones' ? !!zst && !MIX_NO_COLOR.has(zst.effect) : ui === 'fx' && visible(L.color));
   const [ch, cs] = currentColor();
-  const off = s.mode === 'off';
+  const off = s.mode === 'off' || ui === 'screen';
   $('colorBig').style.background = off ? 'var(--panel2)' : hsl(ch, cs, 58);
   $('colorBig').style.boxShadow = off ? 'none' : `0 6px 20px -6px ${hsl(ch, cs, 55)}`;
   const named = SWATCHES.find((w) => w[1] === ch && w[2] === cs);
-  $('colorHint').textContent = pkMode ? t('pk.colorHint')
+  $('colorHint').textContent = ui === 'pk' ? t('pk.colorHint')
+    : ui === 'zones' ? (zst ? (colorOn ? t('zone.colorHint', { n: state.mix.step + 1 }) : t('light.ownColors')) : t('zone.addFirst'))
+    : ui === 'screen' ? t('scr.colorHint')
     : !L.color ? t('light.unsupported') : (colorOn ? (named ? t(`color.${named[0]}`) : t('light.custom')) : t('light.ownColors'));
   document.querySelector('.light-side').classList.toggle('dim', !colorOn);
   const sw = $('swatches');
@@ -1226,6 +1300,7 @@ function renderLighting() {
     $('brightVal').textContent = `${Math.round(s.bright * 100)}%`;
   }
   $('speedWrap').classList.toggle('hidden', !L.speed || !visible(L.speed) || pkMode);
+  $('extraMenus').classList.toggle('hidden', pkMode);
   if (L.speed) {
     const [mn, mx] = L.speed.options || [0, 255];
     Object.assign($('speedRange'), { min: mn, max: mx });
@@ -1313,7 +1388,9 @@ function bindLighting() {
   const keyAt = (e) => e.target.closest && e.target.closest('#previewKb .key.paintable');
   $('previewKb').addEventListener('mousedown', (e) => {
     const k = keyAt(e);
-    if (!k || !isPerKey()) return;
+    if (!k) return;
+    if (lightUi() === 'zones') { e.preventDefault(); dragging = 'zone'; zoneBrush(k); return; }
+    if (!isPainting()) return;
     e.preventDefault();
     const li = Number(k.dataset.led);
     dragAdd = !state.pk.sel.has(li);
@@ -1325,12 +1402,15 @@ function bindLighting() {
   $('previewKb').addEventListener('mouseover', (e) => {
     const k = keyAt(e);
     if (!dragging || !k) return;
+    if (dragging === 'zone') { zoneBrush(k); return; }
+    if (!isPainting()) return;
     const li = Number(k.dataset.led);
     if (dragAdd) state.pk.sel.add(li); else state.pk.sel.delete(li);
     k.classList.toggle('picked', dragAdd);
     $('previewName').textContent = t('pk.selected', { n: state.pk.sel.size });
   });
   window.addEventListener('mouseup', () => { dragging = false; });
+  bindLightTools();
   $('pkAll').onclick = () => { state.pk.map.flat().forEach((l) => { if (l >= 0) state.pk.sel.add(l); }); renderPreview(); };
   $('pkNone').onclick = () => { state.pk.sel.clear(); renderPreview(); };
   $('pkFill').onclick = () => {
@@ -1344,14 +1424,368 @@ function bindLighting() {
     const L = state.light;
     if (!L || !L.effect) return;
     const s = lightState();
-    if (s.effect !== 0) { localStorage.setItem('lastEffect', String(s.effect)); writeMenu(L.effect, 0); }
+    if (s.effect !== 0) {
+      if (screen.running) stopScreen();
+      localStorage.setItem('lastEffect', String(s.effect)); writeMenu(L.effect, 0);
+    }
     else {
       const last = Number(localStorage.getItem('lastEffect'));
-      const ok = (last === PER_KEY_EFFECT && state.pk) || s.opts.some((o) => o[1] === last && last !== 0);
+      const ok = (last === PER_KEY_EFFECT && state.pk) || (last === MIX_EFFECT && state.mix) || s.opts.some((o) => o[1] === last && last !== 0);
       writeMenu(L.effect, ok ? last : (s.opts.find((o) => o[1] !== 0) || [0, 1])[1]);
     }
     renderLighting();
   };
+}
+
+// ================= Зоны (Mix RGB), раскраски, «Как на экране» =================
+function effectLabel(val) {
+  const o = lightState().opts.find((x) => x[1] === val);
+  return o ? o[0] : '';
+}
+
+// Какой шаг зоны сейчас показывается в предпросмотре: шаги сменяют друг друга по кругу
+function zoneStepNow(r) {
+  const steps = state.mix.zones[r] || [];
+  if (steps.length < 2) return 0;
+  const total = steps.reduce((a, st) => a + Math.max(500, st.duration), 0);
+  let tm = Date.now() % total;
+  for (let i = 0; i < steps.length; i++) {
+    tm -= Math.max(500, steps[i].duration);
+    if (tm < 0) return i;
+  }
+  return 0;
+}
+let zoneSig = '';
+setInterval(() => {
+  if (currentTab !== 'lighting' || !state.def || lightUi() !== 'zones') return;
+  const sig = state.mix.zones.map((_, r) => zoneStepNow(r)).join(',');
+  if (sig !== zoneSig) { zoneSig = sig; renderPreview(); }
+}, 250);
+
+const mixStep = () => (state.mix ? (state.mix.zones[state.mix.zone] || [])[state.mix.step] : null);
+
+const zoneTimers = {};
+function saveZone(r) {
+  clearTimeout(zoneTimers[r]);
+  zoneTimers[r] = setTimeout(async () => {
+    try { await state.kb.setMixConf(r, state.mix.zones[r], state.mix.effects); } catch (e) { status(t('st.error', { e: e.message }), true); }
+  }, 400);
+}
+
+// Кисть зон: переносит клавишу в выбранную зону
+let zoneDirty = new Set(), zoneRegionTimer = null;
+function zoneBrush(el) {
+  const li = Number(el.dataset.led), mx = state.mix;
+  if (mx.map[li] === mx.zone) return;
+  mx.map[li] = mx.zone;
+  zoneDirty.add(li);
+  el.querySelector('.zbadge').textContent = mx.zone + 1;
+  el.querySelector('.zbadge').className = `zbadge z${mx.zone}`;
+  el.classList.add('zone-cur');
+  clearTimeout(zoneRegionTimer);
+  zoneRegionTimer = setTimeout(flushRegions, 250);
+}
+async function flushRegions(all = false) {
+  const mx = state.mix;
+  const leds = all ? mx.map.map((_, i) => i) : [...zoneDirty].sort((a, b) => a - b);
+  zoneDirty = new Set();
+  if (!leds.length || !state.kb) return;
+  try {
+    let start = leds[0], run = [mx.map[start]];
+    for (let i = 1; i <= leds.length; i++) {
+      if (i < leds.length && leds[i] === leds[i - 1] + 1) { run.push(mx.map[leds[i]]); continue; }
+      await state.kb.setLedRegions(start, run);
+      if (i < leds.length) { start = leds[i]; run = [mx.map[start]]; }
+    }
+    await state.kb.saveRgb();
+  } catch (e) { status(t('st.error', { e: e.message }), true); }
+  renderPreview();
+  renderZones();
+}
+
+function renderZones() {
+  const mx = state.mix, box = $('zonePanel');
+  if (!mx) return;
+  const counts = Array.from({ length: mx.regions }, (_, r) => mx.map.filter((v) => v === r).length);
+  const steps = mx.zones[mx.zone] || [];
+  mx.step = Math.min(mx.step, Math.max(0, steps.length - 1));
+  const effects = lightState().opts.filter((o) => o[1] !== 0 && o[1] !== PER_KEY_EFFECT && o[1] !== MIX_EFFECT);
+  box.innerHTML = `
+    <div class="zone-head">
+      <div class="seg" id="zoneTabs">${counts.map((n, r) => `<button data-z="${r}" class="${r === mx.zone ? 'active' : ''}"><i class="zdot z${r}"></i>${esc(t('zone.name', { n: r + 1 }))} · ${esc(t('zone.keys', { n }))}</button>`).join('')}</div>
+      <button class="ghost" id="zoneAll">${esc(t('zone.all'))}</button>
+    </div>
+    <p class="muted small">${esc(t('zone.hint'))}</p>
+    <div class="zone-steps">${steps.map((st, i) => `
+      <div class="zstep${i === mx.step ? ' on' : ''}" data-i="${i}">
+        <b>${i + 1}</b>
+        <select class="zfx">${effects.map(([n, v]) => `<option value="${v}"${v === st.effect ? ' selected' : ''}>${esc(effectName(n))}</option>`).join('')}</select>
+        <span class="zcolor" style="background:${MIX_NO_COLOR.has(st.effect) ? 'conic-gradient(red, yellow, lime, cyan, blue, magenta, red)' : hsvCss(st.hue, st.sat, 255)}" title="${esc(t('zone.colorTip'))}"></span>
+        <label class="zspd"><span>${esc(t('zone.speed'))}</span><input type="range" min="0" max="255" value="${st.speed}"></label>
+        <label class="zdur"><span>${esc(t('zone.dur'))}</span><input type="number" min="1" max="99.99" step="0.5" value="${+(st.duration / 1000).toFixed(2)}"> ${esc(t('zone.sec'))}</label>
+        <button class="ghost zdel" title="${esc(t('zone.del'))}">✕</button>
+      </div>`).join('') || `<div class="muted small">${esc(t('zone.empty'))}</div>`}
+    </div>
+    ${steps.length < mx.effects ? `<button class="ghost" id="zoneAdd">＋ ${esc(t('zone.add'))}</button>` : ''}
+    ${steps.length > 1 ? `<span class="muted small zone-cycle">${esc(t('zone.cycle'))}</span>` : ''}`;
+  box.querySelectorAll('#zoneTabs button').forEach((b) => { b.onclick = () => { mx.zone = Number(b.dataset.z); mx.step = 0; renderLighting(); }; });
+  $('zoneAll').onclick = () => { mx.map = mx.map.map(() => mx.zone); flushRegions(true); };
+  if ($('zoneAdd')) $('zoneAdd').onclick = () => {
+    const [h, sat] = SWATCHES[0].slice(1);
+    steps.push({ effect: 1, hue: h, sat, speed: 128, duration: 4000 });
+    mx.zones[mx.zone] = steps;
+    mx.step = steps.length - 1;
+    saveZone(mx.zone);
+    renderLighting();
+  };
+  box.querySelectorAll('.zstep').forEach((row) => {
+    const i = Number(row.dataset.i), st = steps[i];
+    row.onclick = (e) => { if (mx.step !== i && !e.target.closest('select,input,button')) { mx.step = i; renderLighting(); } };
+    row.querySelector('.zfx').onchange = (e) => { st.effect = Number(e.target.value); mx.step = i; saveZone(mx.zone); renderLighting(); };
+    row.querySelector('.zspd input').oninput = (e) => { st.speed = Number(e.target.value); saveZone(mx.zone); renderPreview(); };
+    row.querySelector('.zdur input').onchange = (e) => {
+      const v = Math.min(99.99, Math.max(1, Number(e.target.value) || 4));
+      e.target.value = v;
+      st.duration = Math.round(v * 1000);
+      saveZone(mx.zone);
+    };
+    row.querySelector('.zdel').onclick = () => { steps.splice(i, 1); mx.step = Math.max(0, Math.min(mx.step, steps.length - 1)); saveZone(mx.zone); renderLighting(); };
+  });
+}
+
+// ---------- Готовые раскраски и инструменты своих цветов ----------
+// Светодиоды с положением клавиш на схеме
+function ledKeys() {
+  const out = [];
+  const layer = state.keymap[0] || [];
+  for (const k of state.def.layouts.keys) {
+    const li = ledOf(k);
+    if (li >= 0) out.push({ li, x: k.x + k.w / 2, y: k.y + k.h / 2, row: k.row, code: layer[keyIndex(k)] ?? 0 });
+  }
+  return out;
+}
+
+function keyType(code) {
+  if (code >= 0x04 && code <= 0x1d) return 'letter';
+  if (code >= 0x1e && code <= 0x27) return 'digit';
+  if ((code >= 0x3a && code <= 0x45) || (code >= 0x68 && code <= 0x73)) return 'fn';
+  if (code >= 0xe0 && code <= 0xe7) return 'mod';
+  if (code >= 0x4f && code <= 0x52) return 'arrow';
+  if (code >= 0x49 && code <= 0x4e) return 'nav';
+  if (code >= 0x53 && code <= 0x63) return 'numpad';
+  if (code >= 0x28 && code <= 0x2c) return 'edit';
+  if (code >= 0x2d && code <= 0x38) return 'punct';
+  return 'other';
+}
+
+const PRESETS = {
+  wasd(keys) {
+    const hot = new Set([0x1a, 0x04, 0x16, 0x07, 0x4f, 0x50, 0x51, 0x52]);
+    const warm = new Set([0x14, 0x08, 0x15, 0x09, 0x2c, 0xe1, 0xe0, 0x2b, 0x29, 0x1e, 0x1f, 0x20, 0x21]);
+    return keys.map((k) => (hot.has(k.code) ? [0, 255, 255] : warm.has(k.code) ? [20, 255, 255] : [150, 255, 110]));
+  },
+  rows(keys) {
+    const rows = [...new Set(keys.map((k) => Math.round(k.y)))].sort((a, b) => a - b);
+    return keys.map((k) => [Math.round(rows.indexOf(Math.round(k.y)) / rows.length * 255) % 256, 255, 255]);
+  },
+  cols(keys) {
+    const mx = Math.max(...keys.map((k) => k.x)) || 1;
+    return keys.map((k) => [Math.round(k.x / mx * 230), 255, 255]);
+  },
+  ukraine(keys) {
+    const ys = keys.map((k) => k.y);
+    const mid = (Math.min(...ys) + Math.max(...ys)) / 2;
+    return keys.map((k) => (k.y < mid ? [152, 255, 255] : [32, 255, 255]));
+  },
+  types(keys) {
+    const H = { letter: [128, 200], digit: [160, 255], fn: [190, 255], mod: [20, 255], arrow: [85, 255], nav: [100, 220], numpad: [40, 255], edit: [0, 255], punct: [215, 200], other: [235, 255] };
+    return keys.map((k) => { const [h, sat] = H[keyType(k.code)]; return [h, sat, 255]; });
+  },
+  random(keys) { return keys.map(() => [Math.floor(Math.random() * 256), 255, 255]); },
+};
+
+async function applyPreset(name) {
+  const keys = ledKeys();
+  const colors = PRESETS[name](keys);
+  keys.forEach((k, i) => { state.pk.colors[k.li] = colors[i]; });
+  try { await pushLeds(keys.map((k) => k.li)); } catch (e) { status(t('st.error', { e: e.message }), true); }
+  renderPreview();
+}
+
+const hexToHsv = (hex) => rgbToHsv(parseInt(hex.slice(1, 3), 16), parseInt(hex.slice(3, 5), 16), parseInt(hex.slice(5, 7), 16));
+
+function bindLightTools() {
+  $('pkPreset').onchange = (e) => { const v = e.target.value; e.target.value = ''; if (v) applyPreset(v); };
+  // Расширить выделение на весь ряд / до прямоугольника
+  $('pkRow').onclick = () => {
+    const pk = state.pk, keys = ledKeys();
+    if (!pk.sel.size) { toast(t('pk.selectFirst')); return; }
+    const ys = new Set(keys.filter((k) => pk.sel.has(k.li)).map((k) => Math.round(k.y * 2)));
+    keys.forEach((k) => { if (ys.has(Math.round(k.y * 2))) pk.sel.add(k.li); });
+    renderPreview();
+  };
+  $('pkBlock').onclick = () => {
+    const pk = state.pk, keys = ledKeys();
+    const sel = keys.filter((k) => pk.sel.has(k.li));
+    if (sel.length < 2) { toast(t('pk.blockHint')); return; }
+    const x0 = Math.min(...sel.map((k) => k.x)), x1 = Math.max(...sel.map((k) => k.x));
+    const y0 = Math.min(...sel.map((k) => k.y)), y1 = Math.max(...sel.map((k) => k.y));
+    keys.forEach((k) => { if (k.x >= x0 && k.x <= x1 && k.y >= y0 && k.y <= y1) pk.sel.add(k.li); });
+    renderPreview();
+  };
+  $('pkGrad').onclick = async () => {
+    const pk = state.pk;
+    const sel = ledKeys().filter((k) => pk.sel.has(k.li));
+    if (sel.length < 2) { toast(t('pk.blockHint')); return; }
+    const [h1, s1] = pk.paint;
+    const [h2, s2] = hexToHsv($('pkColor2').value);
+    const xs = sel.map((k) => k.x), ys = sel.map((k) => k.y);
+    const byX = Math.max(...xs) - Math.min(...xs) >= Math.max(...ys) - Math.min(...ys);
+    const pos = (k) => (byX ? k.x : k.y);
+    const lo = Math.min(...sel.map(pos)), span = Math.max(...sel.map(pos)) - lo || 1;
+    let dh = h2 - h1;
+    if (dh > 128) dh -= 256; else if (dh < -128) dh += 256;
+    sel.forEach((k) => {
+      const f = (pos(k) - lo) / span;
+      pk.colors[k.li] = [Math.round(h1 + dh * f + 256) % 256, Math.round(s1 + (s2 - s1) * f), 255];
+    });
+    try { await pushLeds(sel.map((k) => k.li)); } catch (e) { status(t('st.error', { e: e.message }), true); }
+    renderPreview();
+  };
+  $('scrStart').onclick = () => (screen.running ? stopScreen() : startScreen());
+  document.querySelectorAll('#scrModeSeg button').forEach((b) => { b.onclick = () => { setScrOpt('mode', b.dataset.m); renderScreenPanel(); }; });
+  for (const [id, key] of [['scrFps', 'fps'], ['scrSat', 'sat'], ['scrSmooth', 'smooth']]) {
+    $(id).oninput = () => {
+      setScrOpt(key, Number($(id).value));
+      renderScreenPanel();
+      if (key === 'fps' && screen.running) restartScreenTimer();
+    };
+  }
+}
+
+// ---------- «Как на экране» ----------
+const screen = { running: false, sync: null, prev: null, sent: null, smooth: null, busy: false, timer: null, keys: null };
+const scrOpts = () => ({ mode: 'keys', fps: 15, sat: 140, smooth: 40, ...lsGet('screenSync', {}) });
+function setScrOpt(k, v) { const o = scrOpts(); o[k] = v; lsSet('screenSync', o); }
+
+function renderScreenPanel() {
+  const o = scrOpts();
+  $('scrStart').textContent = t(screen.running ? 'scr.stop' : 'scr.start');
+  $('scrStart').classList.toggle('danger', screen.running);
+  $('scrState').textContent = t(screen.running ? 'scr.on' : 'scr.off');
+  $('scrState').classList.toggle('live', screen.running);
+  document.querySelectorAll('#scrModeSeg button').forEach((b) => b.classList.toggle('active', b.dataset.m === o.mode));
+  $('scrFps').value = o.fps; $('scrFpsVal').textContent = t('scr.fpsVal', { n: o.fps });
+  $('scrSat').value = o.sat; $('scrSatVal').textContent = `${o.sat}%`;
+  $('scrSmooth').value = o.smooth; $('scrSmoothVal').textContent = `${o.smooth}%`;
+}
+
+function markLive() {
+  const b = document.querySelector('#tabs button[data-tab=lighting]');
+  if (b) b.classList.toggle('live', screen.running);
+}
+
+async function startScreen() {
+  if (!state.pk || !state.kb) return;
+  if (!isPerKey()) await setLightMode('screen');
+  state.lightUi = 'screen';
+  const o = scrOpts();
+  const sync = new ScreenSync();
+  try {
+    await sync.start({ fps: o.fps, onEnd: () => { if (screen.sync === sync) stopScreen(); } });
+  } catch (e) {
+    sync.stop();
+    toast(t('scr.denied', { e: e.message }), true);
+    return;
+  }
+  const { maxX, maxY } = layoutSize(state.def.layouts.keys);
+  screen.keys = [];
+  for (const k of state.def.layouts.keys) {
+    const li = ledOf(k);
+    if (li >= 0) screen.keys.push({ li, x0: k.x / maxX, x1: (k.x + k.w) / maxX, y0: k.y / maxY, y1: (k.y + k.h) / maxY });
+  }
+  screen.sync = sync;
+  screen.prev = state.pk.colors.map((c) => c.slice());
+  screen.sent = state.pk.colors.map((c) => c.slice());
+  screen.smooth = new Array(state.pk.count).fill(null);
+  screen.running = true;
+  if (api && api.setThrottle) api.setThrottle(false);
+  restartScreenTimer();
+  markLive();
+  renderLighting();
+}
+
+function restartScreenTimer() {
+  clearInterval(screen.timer);
+  screen.timer = setInterval(screenFrame, Math.round(1000 / Math.max(2, Math.min(30, scrOpts().fps))));
+}
+
+async function stopScreen() {
+  if (!screen.running) return;
+  screen.running = false;
+  clearInterval(screen.timer);
+  if (screen.sync) screen.sync.stop();
+  screen.sync = null;
+  if (api && api.setThrottle) api.setThrottle(true);
+  // ждём, пока допишется последний кадр, и возвращаем прежние цвета
+  for (let i = 0; i < 50 && screen.busy; i++) await new Promise((r) => setTimeout(r, 20));
+  if (state.pk && screen.prev) {
+    state.pk.colors = screen.prev;
+    try { if (state.kb) await state.kb.setLedColors(0, state.pk.colors); } catch { /* отключена */ }
+  }
+  screen.prev = null;
+  markLive();
+  if (state.def && currentTab === 'lighting') renderLighting();
+}
+
+async function screenFrame() {
+  if (screen.busy || !screen.running || !state.kb || !state.pk) return;
+  screen.busy = true;
+  try {
+    const W = 64, H = 36;
+    const img = screen.sync && screen.sync.grab(W, H);
+    if (!img) return;
+    const o = scrOpts();
+    const k = Math.min(0.9, Math.max(0, o.smooth / 100));
+    const avg = o.mode === 'avg' ? areaColor(img, 0, 0, W, H) : null;
+    const changed = [];
+    for (const key of screen.keys) {
+      let c = avg;
+      if (!c) {
+        const x0 = Math.max(0, Math.floor(key.x0 * W)), x1 = Math.min(W, Math.max(x0 + 1, Math.ceil(key.x1 * W)));
+        const y0 = Math.max(0, Math.floor(key.y0 * H)), y1 = Math.min(H, Math.max(y0 + 1, Math.ceil(key.y1 * H)));
+        c = areaColor(img, x0, y0, x1, y1);
+      }
+      const p = screen.smooth[key.li];
+      const sm = p ? [p[0] * k + c[0] * (1 - k), p[1] * k + c[1] * (1 - k), p[2] * k + c[2] * (1 - k)] : c;
+      screen.smooth[key.li] = sm;
+      const [h, s0, v] = rgbToHsv(sm[0], sm[1], sm[2]);
+      const hsv = [h, Math.min(255, Math.round(s0 * o.sat / 100)), v];
+      const old = screen.sent[key.li];
+      let dh = Math.abs(hsv[0] - old[0]);
+      dh = Math.min(dh, 256 - dh);
+      if ((dh > 3 && hsv[1] > 20 && hsv[2] > 20) || Math.abs(hsv[1] - old[1]) > 8 || Math.abs(hsv[2] - old[2]) > 8) {
+        screen.sent[key.li] = hsv;
+        state.pk.colors[key.li] = hsv;
+        changed.push(key.li);
+      }
+    }
+    if (changed.length) {
+      await pushLeds(changed, false);
+      if (currentTab === 'lighting') {
+        const b = lightState().bright;
+        for (const li of changed) {
+          const el = document.querySelector(`#previewKb .key[data-led="${li}"]`);
+          if (!el) continue;
+          const c = state.pk.colors[li];
+          el.classList.add('lit');
+          el.style.setProperty('--led', hsvCss(c[0], c[1], Math.max(c[2], 1), b));
+        }
+      }
+    }
+  } catch (e) {
+    if (screen.running) status(t('st.error', { e: e.message }), true);
+  } finally { screen.busy = false; }
 }
 
 // ================= Макросы =================
@@ -1779,6 +2213,7 @@ function snapshot() {
     protocol: state.protocol, keymap: state.keymap.map((l) => Array.from(l)), encoders: JSON.parse(JSON.stringify(state.encoders)),
     macroSteps: JSON.parse(JSON.stringify(state.macros)), macroNames: lsGet(devKey('macroNames'), {}),
     light, ledColors: state.pk ? state.pk.colors.map((c) => c.slice()) : null,
+    mix: state.mix ? { map: state.mix.map.slice(), zones: JSON.parse(JSON.stringify(state.mix.zones)) } : null,
   };
 }
 
@@ -1834,6 +2269,22 @@ async function applySnapshot(data, title) {
       await state.kb.saveRgb();
       state.pk.colors = data.ledColors.map((c) => c.slice());
       changes++;
+    }
+    const mx = state.mix;
+    if (data.mix && mx && data.mix.map && data.mix.map.length === mx.map.length) {
+      if (JSON.stringify(data.mix.map) !== JSON.stringify(mx.map)) {
+        await state.kb.setLedRegions(0, data.mix.map);
+        await state.kb.saveRgb();
+        mx.map = data.mix.map.slice();
+        changes++;
+      }
+      for (let r = 0; r < mx.regions; r++) {
+        const z = (data.mix.zones || [])[r];
+        if (!z || JSON.stringify(z) === JSON.stringify(mx.zones[r])) continue;
+        mx.zones[r] = JSON.parse(JSON.stringify(z.slice(0, mx.effects)));
+        await state.kb.setMixConf(r, mx.zones[r], mx.effects);
+        changes++;
+      }
     }
     prog.set(1);
   } finally { prog.close(); }
@@ -1965,6 +2416,7 @@ function renderUpdate() {
 
 // ================= Что нового и подсказки =================
 const CHANGES = {
+  '0.3.3': ['chg.033.1', 'chg.033.2', 'chg.033.3', 'chg.033.4'],
   '0.3.0': ['chg.030.1', 'chg.030.2', 'chg.030.3', 'chg.030.4', 'chg.030.5', 'chg.030.6', 'chg.030.7', 'chg.030.8'],
 };
 async function welcome(v) {

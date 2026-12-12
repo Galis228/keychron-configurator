@@ -60,9 +60,18 @@ export const RGB = {
   EFFECT_SET: 0x08,
   COLOR_GET: 0x09,
   COLOR_SET: 0x0a,
+  MIX_INFO: 0x0b,
+  MIX_REGION_GET: 0x0c,
+  MIX_REGION_SET: 0x0d,
+  MIX_CONF_GET: 0x0e,
+  MIX_CONF_SET: 0x0f,
 };
 // Значение эффекта VIA, при котором работают свои цвета клавиш
 export const PER_KEY_EFFECT = 23;
+// Значение эффекта VIA для смешанной подсветки (Mix RGB): зоны со своими эффектами
+export const MIX_EFFECT = 24;
+// Эффекты, которые не берут цвет из настроек: для них прошивка ждёт насыщенность 255
+export const MIX_NO_COLOR = new Set([4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 21, 23]);
 
 export const POLL_RATES = [8000, 4000, 2000, 1000, 500, 250, 125];
 
@@ -317,6 +326,63 @@ export class Keyboard {
   async getPerKeyEffect() { return (await this.request([CMD.KC_RGB, RGB.EFFECT_GET], { matchSub: true }))[3]; }
   async setPerKeyEffect(v) { await this.request([CMD.KC_RGB, RGB.EFFECT_SET, v], { matchSub: true }); }
   async saveRgb() { await this.request([CMD.KC_RGB, RGB.SAVE], { matchSub: true }); }
+
+  // ---- Mix RGB: зоны со своими эффектами (эффект VIA 24) ----
+  async getMixInfo() {
+    const r = await this.request([CMD.KC_RGB, RGB.MIX_INFO], { matchSub: true, timeout: 600 });
+    return { regions: r[3], effects: r[4] };
+  }
+
+  // Номер зоны для каждого светодиода
+  async getLedRegions(count) {
+    const out = [];
+    for (let start = 0; start < count; start += 29) {
+      const n = Math.min(29, count - start);
+      const r = await this.request([CMD.KC_RGB, RGB.MIX_REGION_GET, start, n], { matchSub: true });
+      out.push(...Array.from(r.slice(3, 3 + n)));
+    }
+    return out;
+  }
+
+  // regions: номера зон подряд начиная со start (до 28 за раз)
+  async setLedRegions(start, regions) {
+    for (let i = 0; i < regions.length; i += 28) {
+      const part = regions.slice(i, i + 28);
+      await this.request([CMD.KC_RGB, RGB.MIX_REGION_SET, start + i, part.length, ...part], { matchSub: true });
+    }
+  }
+
+  // Шаги зоны: { effect, hue, sat, speed, duration (мс) }; пустые записи (все нули) пропускаются
+  async getMixConf(region, total) {
+    const out = [];
+    for (let start = 0; start < total; start += 3) {
+      const n = Math.min(3, total - start);
+      const r = await this.request([CMD.KC_RGB, RGB.MIX_CONF_GET, region, start, n], { matchSub: true });
+      for (let j = 0; j < n; j++) {
+        const b = r.slice(3 + j * 8, 11 + j * 8);
+        if (!b.some((v) => v)) continue;
+        out.push({ effect: b[0], hue: b[1], sat: b[2], speed: b[3], duration: b[4] | (b[5] << 8) | (b[6] << 16) | (b[7] << 24) });
+      }
+    }
+    return out;
+  }
+
+  // Записывает все шаги зоны (недостающие заполняются пустыми) и сохраняет
+  async setMixConf(region, steps, total) {
+    const empty = { effect: 0, hue: 0, sat: 0, speed: 0, duration: 2000 };
+    const all = Array.from({ length: total }, (_, i) => steps[i] || empty);
+    for (let start = 0; start < total; start += 3) {
+      const part = all.slice(start, start + 3);
+      const bytes = part.flatMap((e) => {
+        const d = Math.max(0, Math.round(e.duration)) >>> 0;
+        return [e.effect, e.hue, MIX_NO_COLOR.has(e.effect) ? 255 : e.sat, e.speed, d & 0xff, (d >> 8) & 0xff, (d >> 16) & 0xff, (d >>> 24) & 0xff];
+      });
+      // Keychron Launcher не ждёт ответа на эту команду: если его нет, просто идём дальше
+      await this.request([CMD.KC_RGB, RGB.MIX_CONF_SET, region, start, part.length, ...bytes], { matchSub: true, timeout: 500 })
+        .catch((e) => { if (e.unsupported) throw e; });
+    }
+    await this.saveRgb();
+  }
 
   // Индикаторы Num/Caps/Scroll Lock: support и disabled — битовые маски (бит 0 Num, 1 Caps, 2 Scroll)
   async getIndicators() {

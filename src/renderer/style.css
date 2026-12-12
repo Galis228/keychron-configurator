@@ -677,3 +677,40 @@ body.custom-accent[data-design][data-theme] {
 .tour-dots i.on { width: 20px; border-radius: 4px; background: var(--accent); }
 .gpu-row { margin-top: 14px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); flex-wrap: nowrap; gap: 16px; }
 .gpu-row.hidden { display: none; }
+
+/* ---------- Зоны, раскраски, «Как на экране» ---------- */
+.pk-tools2 { gap: 6px; flex-wrap: wrap; }
+.pk-tools2 select { padding: 4px 8px; font-size: 12px; background: #1d1f24; color: #E6E8EE; border: 1px solid #2E3138; border-radius: 8px; }
+.pk-tools2 input[type=color] { width: 30px; height: 26px; padding: 0; border: 1px solid #2E3138; border-radius: 6px; background: none; cursor: pointer; }
+.keyboard.preview .key .zbadge { position: absolute; right: 3px; top: 2px; font-size: 9px; font-weight: 700; line-height: 1; padding: 1px 3px; border-radius: 4px; color: #111; pointer-events: none; opacity: .55; }
+.keyboard.preview .key.zone-cur .zbadge { opacity: 1; }
+.zbadge.z0, .zdot.z0 { background: #f5a524; }
+.zbadge.z1, .zdot.z1 { background: #38bdf8; }
+.zbadge.z2, .zdot.z2 { background: #a78bfa; }
+.zbadge.z3, .zdot.z3 { background: #4ade80; }
+.zdot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; vertical-align: 0; }
+.zone-panel, .screen-panel { margin-top: 12px; display: flex; flex-direction: column; gap: 10px; }
+.zone-panel.hidden, .screen-panel.hidden { display: none; }
+.zone-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+.zone-panel p { margin: 0; }
+.zone-steps { display: flex; flex-direction: column; gap: 6px; }
+.zstep { display: grid; grid-template-columns: 22px minmax(150px, 1.4fr) 28px minmax(120px, 1fr) auto 34px; align-items: center; gap: 10px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel2); cursor: pointer; }
+.zstep.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+.zstep b { color: var(--muted); font-size: 12px; text-align: center; }
+.zstep select { min-width: 0; }
+.zcolor { width: 24px; height: 24px; border-radius: 50%; border: 2px solid var(--line); }
+.zspd, .zdur { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
+.zspd input { flex: 1; min-width: 60px; }
+.zdur input { width: 64px; }
+.zdel { padding: 4px 8px; }
+.zone-cycle { margin-left: 4px; }
+.scr-head { display: flex; justify-content: space-between; align-items: center; gap: 16px; }
+.scr-head .muted { max-width: 620px; margin-top: 3px; }
+.scr-state { font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; margin-left: 6px; background: var(--panel2); color: var(--muted); vertical-align: 2px; }
+.scr-state.live { background: color-mix(in srgb, #22c55e 22%, transparent); color: #22c55e; }
+.scr-opts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px 20px; align-items: end; }
+.scr-opts .seg { grid-column: 1 / -1; justify-self: start; }
+#lightModeSeg { flex-wrap: nowrap; white-space: nowrap; }
+#lightModeSeg button { padding: 6px 11px; }
+button.live { position: relative; }
+button.live::after { content: ''; position: absolute; right: 8px; top: 50%; width: 7px; height: 7px; margin-top: -3.5px; border-radius: 50%; background: #22c55e; box-shadow: 0 0 6px #22c55e; animation: breath 1.6s ease-in-out infinite; }

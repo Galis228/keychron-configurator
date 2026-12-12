@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, session, shell, net } = require('electron');
+const { app, BrowserWindow, ipcMain, session, shell, net, desktopCapturer, screen } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const log = require('electron-log');
@@ -59,6 +59,16 @@ function createWindow() {
     send('hid:pick', { id, devices: list.map((d) => ({ deviceId: d.deviceId, name: d.name, productId: d.productId })) });
   });
 
+  // Подсветка «Как на экране»: отдаём основной монитор без системного окна выбора
+  ses.setDisplayMediaRequestHandler((_req, callback) => {
+    desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } }).then((sources) => {
+      const primary = String(screen.getPrimaryDisplay().id);
+      const src = sources.find((x) => x.display_id === primary) || sources[0];
+      if (src) callback({ video: src });
+      else callback({});
+    }).catch(() => callback({}));
+  });
+
   win.webContents.setWindowOpenHandler(({ url }) => {
     shell.openExternal(url);
     return { action: 'deny' };
@@ -83,6 +93,10 @@ ipcMain.handle('defs:list', () => {
 });
 
 ipcMain.handle('app:version', () => app.getVersion());
+
+ipcMain.on('bg:throttle', (_e, on) => {
+  if (win && !win.isDestroyed()) win.webContents.setBackgroundThrottling(!!on);
+});
 
 ipcMain.handle('gpu:get', () => gpuEnabled);
 ipcMain.handle('gpu:set', (_e, on) => {

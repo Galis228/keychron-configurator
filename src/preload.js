@@ -7,6 +7,7 @@ contextBridge.exposeInMainWorld('appApi', {
   gpuEnabled: () => ipcRenderer.invoke('gpu:get'),
   setGpu: (on) => ipcRenderer.invoke('gpu:set', on),
   setZoom: (factor) => webFrame.setZoomFactor(factor),
+  setThrottle: (on) => ipcRenderer.send('bg:throttle', on),
   latestFirmware: (vpid) => ipcRenderer.invoke('fw:latest', vpid),
   checkUpdates: () => ipcRenderer.invoke('update:check'),
   installUpdate: () => ipcRenderer.invoke('update:install'),

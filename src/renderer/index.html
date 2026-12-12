@@ -209,6 +209,8 @@
               <div class="seg hidden" id="lightModeSeg">
                 <button data-lm="fx" data-i18n="light.modeFx"></button>
                 <button data-lm="pk" data-i18n="light.modePk"></button>
+                <button data-lm="zones" data-i18n="light.modeZones" class="hidden"></button>
+                <button data-lm="screen" data-i18n="light.modeScreen"></button>
               </div>
               <div class="row" id="powerWrap">
                 <span id="powerText"></span>
@@ -224,8 +226,45 @@
                   <button class="ghost" id="pkNone" data-i18n="pk.none"></button>
                   <button class="ghost" id="pkFill" data-i18n="pk.fill"></button>
                 </span>
+                <span class="row pk-tools2">
+                  <select id="pkPreset">
+                    <option value="" data-i18n="pk.presets"></option>
+                    <option value="wasd" data-i18n="pk.pWasd"></option>
+                    <option value="rows" data-i18n="pk.pRows"></option>
+                    <option value="cols" data-i18n="pk.pCols"></option>
+                    <option value="ukraine" data-i18n="pk.pUkraine"></option>
+                    <option value="types" data-i18n="pk.pTypes"></option>
+                    <option value="random" data-i18n="pk.pRandom"></option>
+                  </select>
+                  <button class="ghost" id="pkRow" data-i18n="pk.row" data-i18n-title="pk.rowTip"></button>
+                  <button class="ghost" id="pkBlock" data-i18n="pk.block" data-i18n-title="pk.blockTip"></button>
+                  <button class="ghost" id="pkGrad" data-i18n="pk.grad" data-i18n-title="pk.gradTip"></button>
+                  <input type="color" id="pkColor2" value="#2a6bff" data-i18n-title="pk.color2">
+                </span>
               </div>
               <div class="keyboard preview" id="previewKb"></div>
+            </div>
+            <div class="card zone-panel hidden" id="zonePanel"></div>
+            <div class="card screen-panel hidden" id="screenPanel">
+              <div class="scr-head">
+                <div>
+                  <div class="insp-name"><span data-i18n="scr.title"></span> <span class="scr-state" id="scrState"></span></div>
+                  <div class="muted small" data-i18n="scr.hint"></div>
+                </div>
+                <button class="primary" id="scrStart"></button>
+              </div>
+              <div class="scr-opts">
+                <div class="seg" id="scrModeSeg">
+                  <button data-m="keys" data-i18n="scr.modeKeys"></button>
+                  <button data-m="avg" data-i18n="scr.modeAvg"></button>
+                </div>
+                <label class="slider"><span class="row between"><span data-i18n="scr.fps"></span><span class="muted" id="scrFpsVal"></span></span>
+                  <input type="range" id="scrFps" min="5" max="30"></label>
+                <label class="slider"><span class="row between"><span data-i18n="scr.sat"></span><span class="muted" id="scrSatVal"></span></span>
+                  <input type="range" id="scrSat" min="100" max="250" step="5"></label>
+                <label class="slider"><span class="row between"><span data-i18n="scr.smooth"></span><span class="muted" id="scrSmoothVal"></span></span>
+                  <input type="range" id="scrSmooth" min="0" max="90" step="5"></label>
+              </div>
             </div>
             <div class="eyebrow" data-i18n="light.effect"></div>
             <div class="effects" id="effects"></div>
