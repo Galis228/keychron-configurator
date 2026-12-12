@@ -587,7 +587,7 @@ export function initTester(ctx) {
   window.addEventListener('keyup', onKey);
   window.addEventListener('blur', () => { T.down.clear(); document.querySelectorAll('#testKb .key.down').forEach((k) => k.classList.remove('down')); });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && C.getTab() === 'test' && T.mode === 'keys' && T.matrix) pollLoop(); });
-  new ResizeObserver(() => { if (C.state.def && C.getTab() === 'test') renderKb(); }).observe(C.$('testKb').parentElement);
+  C.watchWidth(C.$('testKb').parentElement, () => { if (C.state.def && C.getTab() === 'test') renderKb(); });
 
   document.querySelectorAll('#testModeSeg button').forEach((b) => { b.onclick = () => setMode(b.dataset.tm); });
   C.$('matrixToggle').onclick = (e) => {

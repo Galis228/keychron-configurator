@@ -663,8 +663,21 @@ function renderAssignBanner() {
   if (on) $('assignText').textContent = t('mac.assignBanner', { n: state.pendingCode - state.kc.r.MACRO });
 }
 
-new ResizeObserver(() => { if (state.def && currentTab === 'keymap') renderKeyboard(); }).observe(document.querySelector('#tab-keymap .kb-card'));
-new ResizeObserver(() => { if (state.def && currentTab === 'lighting') renderPreview(); }).observe(document.querySelector('#tab-lighting .preview-card'));
+// Перерисовка схемы при изменении ширины. Защита от зацикливания: появление полосы прокрутки
+// меняет ширину на несколько пикселей — на такие колебания не реагируем.
+function watchWidth(el, render) {
+  let lastW = el.clientWidth;
+  let frame = 0;
+  new ResizeObserver(() => {
+    const w = el.clientWidth;
+    if (!w || Math.abs(w - lastW) < 24) return;
+    lastW = w;
+    cancelAnimationFrame(frame);
+    frame = requestAnimationFrame(render);
+  }).observe(el);
+}
+watchWidth(document.querySelector('#tab-keymap .kb-card'), () => { if (state.def && currentTab === 'keymap') renderKeyboard(); });
+watchWidth(document.querySelector('#tab-lighting .preview-card'), () => { if (state.def && currentTab === 'lighting') renderPreview(); });
 
 // ---------- Исходная (заводская) раскладка ----------
 const factoryKey = () => `factory:${state.def.vendorProductId}`;
@@ -2007,7 +2020,7 @@ function setupUpdates() {
 function bind() {
   initTester({
     state, $, t, esc, toast, getLang, keyIndex, layoutSize, fitUnit, placeKey, keysForHid0,
-    getTab: () => currentTab,
+    getTab: () => currentTab, watchWidth,
   });
   document.querySelectorAll('#tabs button').forEach((b) => { b.onclick = () => showTab(b.dataset.tab); });
   $('tabs').classList.add('disabled');

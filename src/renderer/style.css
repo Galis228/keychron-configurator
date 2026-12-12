@@ -144,7 +144,7 @@ body[data-design="c"] .chip { font-family: var(--mono); }
   animation: rise .35s var(--ease) both;
 }
 .banner.accent { background: var(--sel-bg); color: var(--sel-text); border-color: var(--accent); }
-.content { flex: 1; overflow: auto; padding: 4px 24px 24px; min-height: 0; }
+.content { flex: 1; overflow-y: auto; overflow-x: hidden; scrollbar-gutter: stable; padding: 4px 24px 24px; min-height: 0; }
 .statusbar { padding: 6px 24px; font-size: 12px; color: var(--muted); border-top: 1px solid var(--line); min-height: 30px; }
 .statusbar .error { color: var(--danger); }
 #status.error { color: var(--danger); }
