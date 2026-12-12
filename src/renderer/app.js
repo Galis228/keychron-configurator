@@ -1988,7 +1988,11 @@ function setupUpdates() {
   if (!api) return;
   api.version().then((v) => { $('appVersion').textContent = `v${v}`; startupDone.then(() => welcome(v)); });
   api.onUpdateStatus((s) => { lastUpdate = s; renderUpdate(); });
-  $('updateInstallBtn').onclick = () => api.installUpdate();
+  $('updateInstallBtn').onclick = async () => {
+    $('updateInstallBtn').disabled = true;
+    try { await disconnect(); } catch { /* всё равно ставим */ }
+    api.installUpdate();
+  };
   $('checkUpdates').onclick = () => api.checkUpdates();
   api.onPickDevice(async (devices, respond) => {
     const opts = devices.map((d) => `<option value="${esc(d.deviceId)}">${esc(d.name)} (PID 0x${d.productId.toString(16)})</option>`).join('');

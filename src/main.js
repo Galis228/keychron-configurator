@@ -110,13 +110,33 @@ function setupUpdater() {
     autoUpdater.checkForUpdates().catch((e) => log.warn('update check failed', e));
   };
   ipcMain.handle('update:check', () => check());
-  ipcMain.handle('update:install', () => autoUpdater.quitAndInstall(false, true));
+  // Сначала закрываем окна (и связь с клавиатурой), потом ставим обновление тихо и перезапускаем программу
+  ipcMain.handle('update:install', () => {
+    setImmediate(() => {
+      app.removeAllListeners('window-all-closed');
+      BrowserWindow.getAllWindows().forEach((w) => w.destroy());
+      autoUpdater.quitAndInstall(true, true);
+    });
+  });
 
   setTimeout(check, 3000);
   setInterval(check, 4 * 60 * 60 * 1000);
 }
 
+// Только одна копия программы: повторный запуск открывает уже запущенное окно
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (!win || win.isDestroyed()) return;
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+  });
+}
+
 app.whenReady().then(() => {
+  if (!app.hasSingleInstanceLock()) return;
   createWindow();
   setupUpdater();
   app.on('activate', () => {
