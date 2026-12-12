@@ -1,5 +1,6 @@
 // Коды клавиш QMK/VIA. Протокол VIA < 12 использует старую нумерацию QMK, >= 12 — новую.
 'use strict';
+import { t, has, keychronName } from './i18n.js';
 
 // Базовые HID-коды (одинаковые в обеих версиях). [код, id, подпись на клавише, описание]
 const BASIC = [
@@ -106,64 +107,65 @@ export class KeycodeSet {
     this.byCode = new Map();
     this.byId = new Map();
     this.categories = [];
-    const add = (cat, code, id, label, title) => {
-      const k = { code, id, label, title };
+    const add = (cat, code, id, label, title, kind = cat.kind) => {
+      if (has('kc.' + id)) title = t('kc.' + id);
+      const k = { code, id, label, title, kind, cat: cat.key };
       cat.keys.push(k);
       if (!this.byCode.has(code)) this.byCode.set(code, k);
       this.byId.set(id, k);
     };
-    const cat = (name) => { const c = { name, keys: [] }; this.categories.push(c); return c; };
+    const cat = (key, kind) => { const c = { key, kind, name: t('cat.' + key), keys: [] }; this.categories.push(c); return c; };
 
-    const basic = cat('Основные');
-    BASIC.concat(MODS).forEach(([c, id, l, t]) => add(basic, c, id, l, t));
-    const media = cat('Медиа');
-    MEDIA.forEach(([c, id, l, t]) => add(media, c, id, l, t));
-    const mouse = cat('Мышь');
+    const basic = cat('basic', 'basic');
+    BASIC.forEach(([c, id, l, ti]) => add(basic, c, id, l, ti));
+    MODS.forEach(([c, id, l, ti]) => add(basic, c, id, l, ti, 'mod'));
+    const media = cat('media', 'media');
+    MEDIA.forEach(([c, id, l, ti]) => add(media, c, id, l, ti));
+    const mouse = cat('mouse', 'media');
     this.r.mouse.forEach((c, i) => { if (c >= 0) add(mouse, c, MOUSE_NAMES[i][0], MOUSE_NAMES[i][1], MOUSE_NAMES[i][2]); });
-    const light = cat('Подсветка');
+    const light = cat('light', 'media');
     Object.entries(this.r.rgb).forEach(([id, c]) => add(light, c, id, RGB_LABELS[id][0], RGB_LABELS[id][1]));
     Object.entries(this.r.special).forEach(([id, c]) => add(light, c, id, SPECIAL_LABELS[id][0], SPECIAL_LABELS[id][1]));
 
-    const layers = cat('Слои');
+    const layers = cat('layers', 'layer');
     for (let l = 0; l < 8; l++) {
-      add(layers, this.r.MO + l, `MO(${l})`, `MO ${l}`, `Слой ${l}, пока клавиша нажата`);
-      add(layers, this.r.TG + l, `TG(${l})`, `TG ${l}`, `Переключить слой ${l}`);
-      add(layers, this.r.TO + l, `TO(${l})`, `TO ${l}`, `Перейти на слой ${l}`);
-      add(layers, this.r.TT + l, `TT(${l})`, `TT ${l}`, `Удержание/двойное нажатие: слой ${l}`);
-      add(layers, this.r.OSL + l, `OSL(${l})`, `OSL ${l}`, `Слой ${l} на одно нажатие`);
-      add(layers, this.r.DF + l, `DF(${l})`, `DF ${l}`, `Слой ${l} по умолчанию`);
+      for (const op of ['MO', 'TG', 'TO', 'TT', 'OSL', 'DF']) {
+        add(layers, this.r[op] + l, `${op}(${l})`, `${op} ${l}`, t('lk.' + op, { n: l }));
+      }
     }
 
-    const macros = cat('Макросы');
-    for (let i = 0; i < 16; i++) add(macros, this.r.MACRO + i, `MACRO(${i})`, `M${i}`, `Макрос ${i}`);
+    const macros = cat('macros', 'macro');
+    for (let i = 0; i < 16; i++) add(macros, this.r.MACRO + i, `MACRO(${i})`, `M${i}`, t('lk.macro', { n: i }));
 
     if (customKeycodes.length) {
-      const custom = cat('Keychron');
-      customKeycodes.forEach((k, i) =>
-        add(custom, this.r.USER + i, k.name || `USER${i}`, k.shortName || k.name, k.title || k.name));
+      const custom = cat('keychron', 'media');
+      customKeycodes.forEach((k, i) => {
+        const id = k.name || `USER${i}`;
+        add(custom, this.r.USER + i, id, k.shortName || k.name, keychronName(k.title, k.name));
+      });
     }
   }
 
   describe(code) {
     const k = this.byCode.get(code);
-    if (k) return { label: k.label, title: `${k.title} (${k.id})` };
+    if (k) return { label: k.label, title: `${k.title} (${k.id})`, kind: k.kind };
     const r = this.r;
     const basicLabel = (kc) => (this.byCode.get(kc) || { label: hex(kc) }).label;
     if (code >= r.MOD_TAP && code < r.MOD_TAP + 0x2000 && (this.v12 || code < 0x8000)) {
       const m = (code >> 8) & 0x1f, kc = code & 0xff;
-      return { label: `${modText(m)}\n${basicLabel(kc)}`, title: `MT: ${modText(m)} при удержании, ${basicLabel(kc)} при нажатии` };
+      return { label: `${modText(m)}\n${basicLabel(kc)}`, title: t('lk.MT', { mods: modText(m), key: basicLabel(kc) }), kind: 'mod' };
     }
     if (code >= r.LAYER_TAP && code < r.LAYER_TAP + 0x1000) {
       const l = (code >> 8) & 0x0f, kc = code & 0xff;
-      return { label: `LT${l}\n${basicLabel(kc)}`, title: `LT: слой ${l} при удержании, ${basicLabel(kc)} при нажатии` };
+      return { label: `LT${l}\n${basicLabel(kc)}`, title: t('lk.LT', { n: l, key: basicLabel(kc) }), kind: 'layer' };
     }
     if (code >= 0x0100 && code < 0x2000) {
       const m = (code >> 8) & 0x1f, kc = code & 0xff;
       return { label: `${modText(m).split('+').map((s) => s[0] === 'R' ? 'R' + s[1] : s[0]).join('')}+${basicLabel(kc)}`,
-        title: `${modText(m)} + ${basicLabel(kc)}` };
+        title: `${modText(m)} + ${basicLabel(kc)}`, kind: 'mod' };
     }
-    if (code >= r.OSM && code < r.OSM + 0x20) return { label: `OSM\n${modText(code & 0x1f)}`, title: `Модификатор на одно нажатие: ${modText(code & 0x1f)}` };
-    return { label: hex(code), title: `Код ${hex(code)}` };
+    if (code >= r.OSM && code < r.OSM + 0x20) return { label: `OSM\n${modText(code & 0x1f)}`, title: t('lk.OSM', { mods: modText(code & 0x1f) }), kind: 'mod' };
+    return { label: hex(code), title: t('lk.code', { hex: hex(code) }), kind: 'basic' };
   }
 
   modTap(mods, right, kc) { return this.r.MOD_TAP | (((mods | (right ? 0x10 : 0)) & 0x1f) << 8) | (kc & 0xff); }

@@ -2,156 +2,307 @@
 <html lang="ru">
 <head>
   <meta charset="UTF-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self' https://launcher.keychron.com">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self'; connect-src 'self' https://launcher.keychron.com">
   <title>Keychron Configurator</title>
+  <link rel="stylesheet" href="fonts.css">
   <link rel="stylesheet" href="style.css">
 </head>
-<body>
-  <header class="topbar">
-    <div class="brand">⌨ Keychron Configurator</div>
-    <div class="device" id="deviceInfo">Клавиатура не подключена</div>
-    <div class="top-actions">
-      <button id="connectBtn" class="primary">Подключить</button>
-      <button id="disconnectBtn" class="hidden">Отключить</button>
+<body data-design="a" data-theme="dark">
+<div class="app">
+  <aside class="nav">
+    <div class="brand">
+      <div class="logo"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.01M11 10h.01M15 10h.01M8 14h8"/></svg></div>
+      <span class="brand-text">Configurator</span>
     </div>
-  </header>
+    <nav class="nav-items" id="tabs">
+      <button data-tab="keymap" class="active"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.01M11 10h.01M15 10h.01M8 14h8"/></svg><span data-i18n="nav.keymap"></span></button>
+      <button data-tab="macros"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M5 12h9M5 17h6"/><path d="m16 15 3 2-3 2"/></svg><span data-i18n="nav.macros"></span></button>
+      <button data-tab="lighting"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M5.6 18.4 7 17M17 7l1.4-1.4"/></svg><span data-i18n="nav.lighting"></span></button>
+      <button data-tab="settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 18a8 8 0 1 1 16 0"/><path d="m12 18 4-6"/></svg><span data-i18n="nav.settings"></span></button>
+      <button data-tab="backup"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16v12H4z"/><path d="M4 7l2-3h12l2 3M10 12h4"/></svg><span data-i18n="nav.backup"></span></button>
+    </nav>
+    <div class="conn-card">
+      <div class="conn-line"><span class="dot" id="connDot"></span><span id="connText"></span></div>
+      <div class="muted small" id="connSub"></div>
+      <div class="muted small"><span id="appVersion"></span> · <button id="checkUpdates" class="link" data-i18n="upd.check"></button></div>
+    </div>
+  </aside>
 
-  <div id="updateBanner" class="banner hidden">
-    <span id="updateText"></span>
-    <button id="updateInstallBtn" class="primary hidden">Перезапустить и обновить</button>
-  </div>
-
-  <nav class="tabs" id="tabs">
-    <button data-tab="keymap" class="active">Раскладка</button>
-    <button data-tab="macros">Макросы</button>
-    <button data-tab="lighting">Подсветка</button>
-    <button data-tab="settings">Настройки</button>
-    <button data-tab="backup">Резервная копия</button>
-  </nav>
-
-  <main>
-    <section id="empty" class="empty">
-      <h2>Подключите клавиатуру кабелем USB</h2>
-      <p>Поддерживается Keychron Q6 Ultra 8K и другие клавиатуры Keychron с протоколом VIA / Keychron Launcher.</p>
-      <p class="muted">Переключатель на клавиатуре — в режим кабеля. Затем нажмите «Подключить».</p>
-      <div id="defMissing" class="card hidden">
-        <h3>Нет описания раскладки для этой модели</h3>
-        <p>Загрузите JSON-описание (формат VIA v3 / Keychron Launcher) с диска или из интернета — оно сохранится, и дальше всё будет работать офлайн.</p>
-        <div class="row">
-          <button id="defFileBtn">Загрузить JSON с диска…</button>
-          <button id="defNetBtn">Скачать с launcher.keychron.com</button>
-          <input type="file" id="defFile" accept=".json" class="hidden">
-        </div>
+  <div class="main">
+    <header class="topbar">
+      <div class="title-block">
+        <h1 id="deviceTitle" data-i18n="dev.none"></h1>
+        <div class="muted small" id="deviceSub"></div>
       </div>
-    </section>
+      <div class="top-actions">
+        <span class="chip hidden" id="pollChip"></span>
+        <button id="connectBtn" class="primary" data-i18n="dev.connect"></button>
+        <button id="disconnectBtn" class="ghost hidden" data-i18n="dev.disconnect"></button>
+      </div>
+    </header>
 
-    <section id="tab-keymap" class="tab hidden">
-      <div class="layers" id="layers"></div>
-      <div class="kb-wrap"><div class="keyboard" id="keyboard"></div></div>
-      <div id="encoderPanel" class="encoders hidden"></div>
-      <div class="picker">
-        <div class="picker-head">
-          <div class="cats" id="cats"></div>
-          <input id="keySearch" type="search" placeholder="Поиск клавиши…">
-        </div>
-        <div class="palette" id="palette"></div>
-        <details class="advanced">
-          <summary>Комбинации: модификаторы, Mod-Tap, Layer-Tap, код вручную</summary>
-          <div class="adv-grid">
-            <label>Тип
-              <select id="advType">
-                <option value="mods">Модификаторы + клавиша (например Ctrl+C)</option>
-                <option value="mt">Mod-Tap: удержание — модификатор, нажатие — клавиша</option>
-                <option value="lt">Layer-Tap: удержание — слой, нажатие — клавиша</option>
-                <option value="hex">Код вручную (hex)</option>
-              </select>
-            </label>
-            <div id="advMods" class="mods">
-              <label><input type="checkbox" value="1"> Ctrl</label>
-              <label><input type="checkbox" value="2"> Shift</label>
-              <label><input type="checkbox" value="4"> Alt</label>
-              <label><input type="checkbox" value="8"> Win</label>
-              <label><input type="checkbox" id="advRight"> правые</label>
-            </div>
-            <label id="advLayerWrap" class="hidden">Слой <select id="advLayer"></select></label>
-            <label id="advKeyWrap">Клавиша <select id="advKey"></select></label>
-            <label id="advHexWrap" class="hidden">Код <input id="advHex" placeholder="0x0004"></label>
-            <button id="advApply" class="primary">Назначить выбранной клавише</button>
+    <div id="updateBanner" class="banner hidden">
+      <span id="updateText"></span>
+      <button id="updateInstallBtn" class="primary hidden" data-i18n="upd.install"></button>
+    </div>
+    <div id="assignBanner" class="banner accent hidden">
+      <span id="assignText"></span>
+      <button id="assignCancel" class="ghost" data-i18n="common.cancel"></button>
+    </div>
+
+    <main class="content">
+      <section id="empty" class="empty">
+        <div class="empty-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.01M11 10h.01M15 10h.01M8 14h8"/></svg></div>
+        <h2 data-i18n="empty.title"></h2>
+        <p data-i18n="empty.text"></p>
+        <p class="muted" data-i18n="empty.hint"></p>
+        <div id="defMissing" class="card hidden">
+          <h3 data-i18n="def.missingTitle"></h3>
+          <p data-i18n="def.missingText"></p>
+          <div class="row">
+            <button id="defFileBtn" data-i18n="def.fromFile"></button>
+            <button id="defNetBtn" data-i18n="def.fromNet"></button>
+            <input type="file" id="defFile" accept=".json" class="hidden">
           </div>
-        </details>
-      </div>
-    </section>
-
-    <section id="tab-macros" class="tab hidden">
-      <div class="card">
-        <p class="muted">Синтаксис: обычный текст (латиница) печатается как есть.
-          <code>{KC_LCTL,KC_C}</code> — нажать сочетание, <code>{+KC_LSFT}</code> — зажать, <code>{-KC_LSFT}</code> — отпустить,
-          <code>{200}</code> — пауза 200 мс. Назначить макрос на клавишу: «Раскладка» → «Макросы» → M0…M15.</p>
-        <div id="macroList"></div>
-        <div class="row">
-          <span id="macroSpace" class="muted"></span>
-          <button id="macroSave" class="primary">Записать макросы в клавиатуру</button>
         </div>
-      </div>
-    </section>
+      </section>
 
-    <section id="tab-lighting" class="tab hidden">
-      <div id="menus"></div>
-    </section>
+      <!-- ================= Раскладка ================= -->
+      <section id="tab-keymap" class="tab hidden">
+        <div class="keymap-layout">
+          <div class="layers" id="layers"></div>
+          <div class="legend">
+            <span><i style="--c: var(--c-basic)"></i><span data-i18n="legend.basic"></span></span>
+            <span><i style="--c: var(--c-mod)"></i><span data-i18n="legend.mod"></span></span>
+            <span><i style="--c: var(--c-layer)"></i><span data-i18n="legend.layer"></span></span>
+            <span><i style="--c: var(--c-media)"></i><span data-i18n="legend.media"></span></span>
+            <span><i style="--c: var(--c-macro)"></i><span data-i18n="legend.macro"></span></span>
+          </div>
+          <div class="kb-card"><div class="keyboard" id="keyboard"></div></div>
+          <div id="encoderPanel" class="encoders hidden"></div>
 
-    <section id="tab-settings" class="tab hidden">
-      <div class="card" id="pollCard">
-        <h3>Частота опроса</h3>
-        <div class="row">
-          <label>Кабель (USB) <select id="pollUsb"></select></label>
-          <label id="pollWlWrap">2.4 ГГц <select id="pollWl"></select></label>
-          <button id="pollApply" class="primary">Применить</button>
+          <div class="picker card">
+            <div class="picker-head">
+              <div class="cats" id="cats"></div>
+              <label class="search">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+                <input id="keySearch" type="search" data-i18n-ph="picker.search">
+              </label>
+            </div>
+            <div class="palette" id="palette"></div>
+          </div>
+
+          <aside class="inspector card">
+            <div class="eyebrow" data-i18n="insp.title"></div>
+            <div class="insp-key">
+              <div class="big-cap" id="inspCap">—</div>
+              <div>
+                <div class="insp-name" id="inspName" data-i18n="insp.none"></div>
+                <div class="mono muted small" id="inspCode"></div>
+              </div>
+            </div>
+            <div class="mode-grid">
+              <button data-mode="key" class="mode active"><b data-i18n="mode.key"></b><span data-i18n="mode.keyHint"></span></button>
+              <button data-mode="mt" class="mode"><b data-i18n="mode.mt"></b><span data-i18n="mode.mtHint"></span></button>
+              <button data-mode="lt" class="mode"><b data-i18n="mode.lt"></b><span data-i18n="mode.ltHint"></span></button>
+              <button data-mode="mods" class="mode"><b data-i18n="mode.mods"></b><span data-i18n="mode.modsHint"></span></button>
+            </div>
+            <div class="adv hidden" id="advForm">
+              <div class="mods" id="advMods">
+                <label><input type="checkbox" value="1"> Ctrl</label>
+                <label><input type="checkbox" value="2"> Shift</label>
+                <label><input type="checkbox" value="4"> Alt</label>
+                <label><input type="checkbox" value="8"> Win</label>
+                <label><input type="checkbox" id="advRight"> <span data-i18n="adv.right"></span></label>
+              </div>
+              <label id="advLayerWrap" class="field hidden"><span data-i18n="adv.layer"></span> <select id="advLayer"></select></label>
+              <label class="field"><span data-i18n="adv.key"></span> <select id="advKey"></select></label>
+              <button id="advApply" class="primary" data-i18n="adv.apply"></button>
+            </div>
+            <div class="insp-foot">
+              <button id="setTrns" class="ghost" data-i18n="insp.trns"></button>
+              <button id="setNone" class="ghost" data-i18n="insp.disable"></button>
+              <details class="hexbox">
+                <summary data-i18n="insp.hex"></summary>
+                <div class="row"><input id="advHex" placeholder="0x0004" class="mono"><button id="hexApply" data-i18n="adv.apply"></button></div>
+              </details>
+            </div>
+          </aside>
         </div>
-        <p class="muted">8000 Гц сильнее нагружают процессор и расходуют батарею.</p>
-      </div>
-      <div class="card" id="sleepCard">
-        <h3>Энергосбережение</h3>
-        <div class="row">
-          <label>Выключать подсветку через, сек <input type="number" id="sleepBacklight" min="0" max="65535"></label>
-          <label>Засыпать через, сек <input type="number" id="sleepSleep" min="0" max="65535"></label>
-          <button id="sleepApply" class="primary">Применить</button>
-        </div>
-        <p class="muted">0 — никогда. Время сна должно быть не меньше времени выключения подсветки.</p>
-      </div>
-      <div class="card" id="debounceCard">
-        <h3>Антидребезг (debounce)</h3>
-        <div class="row" id="debounceRow"></div>
-      </div>
-      <div class="card">
-        <h3>Сервис</h3>
-        <div class="row">
-          <button id="factoryReset" class="danger">Сбросить настройки клавиатуры к заводским</button>
-        </div>
-        <p class="muted" id="fwInfo"></p>
-      </div>
-    </section>
+      </section>
 
-    <section id="tab-backup" class="tab hidden">
-      <div class="card">
-        <h3>Резервная копия раскладки и макросов</h3>
-        <div class="row">
-          <button id="exportBtn" class="primary">Сохранить в файл…</button>
-          <button id="importBtn">Загрузить из файла…</button>
-          <input type="file" id="importFile" accept=".json" class="hidden">
+      <!-- ================= Макросы ================= -->
+      <section id="tab-macros" class="tab hidden">
+        <div class="macro-layout">
+          <div class="card macro-list">
+            <div class="eyebrow" data-i18n="mac.list"></div>
+            <div id="macroList"></div>
+            <div class="mem">
+              <div class="small muted" id="macroMem"></div>
+              <div class="bar"><div id="macroMemBar"></div></div>
+            </div>
+          </div>
+          <div class="card macro-editor">
+            <div class="me-head">
+              <div>
+                <h2 id="meTitle"></h2>
+                <div class="muted small" id="meSaved"></div>
+              </div>
+              <div class="row">
+                <button id="recBtn" class="rec"><span class="rec-dot"></span><span id="recText" data-i18n="mac.record"></span></button>
+                <button id="assignMacroBtn" class="primary" data-i18n="mac.assign"></button>
+              </div>
+            </div>
+            <div class="rec-opts" id="recOpts">
+              <label><input type="checkbox" id="recDelays"> <span data-i18n="mac.recDelays"></span></label>
+              <span class="muted small" data-i18n="mac.recHint"></span>
+            </div>
+            <ol class="steps" id="steps"></ol>
+            <div class="empty-steps muted hidden" id="stepsEmpty" data-i18n="mac.emptySteps"></div>
+            <div class="add-bar">
+              <span class="muted small" data-i18n="mac.add"></span>
+              <button data-add="combo" data-i18n="step.combo"></button>
+              <button data-add="text" data-i18n="step.text"></button>
+              <button data-add="delay" data-i18n="step.delay"></button>
+              <button data-add="down" data-i18n="step.down"></button>
+              <button data-add="up" data-i18n="step.up"></button>
+            </div>
+            <div class="templates">
+              <div class="eyebrow" data-i18n="mac.templates"></div>
+              <div class="tpl-grid" id="templates"></div>
+            </div>
+            <div class="row end">
+              <button id="macroClear" class="ghost danger-text" data-i18n="mac.clear"></button>
+            </div>
+          </div>
         </div>
-        <p class="muted">Файл хранится у вас на диске и не требует интернета.</p>
-      </div>
-    </section>
-  </main>
+      </section>
 
-  <footer class="statusbar">
-    <span id="status">Готово</span>
-    <span class="grow"></span>
-    <span id="appVersion" class="muted"></span>
-    <button id="checkUpdates" class="link">Проверить обновления</button>
-  </footer>
+      <!-- ================= Подсветка ================= -->
+      <section id="tab-lighting" class="tab hidden">
+        <div class="light-layout">
+          <div class="light-main">
+            <div class="light-head">
+              <div>
+                <h2 data-i18n="light.title"></h2>
+                <div class="muted small" data-i18n="light.sub"></div>
+              </div>
+              <div class="row" id="powerWrap">
+                <span id="powerText"></span>
+                <button class="toggle" id="powerToggle" aria-label="power"><span></span></button>
+              </div>
+            </div>
+            <div class="kb-card preview-card">
+              <div class="preview-head small muted"><span id="previewName"></span><span id="previewInfo"></span></div>
+              <div class="keyboard preview" id="previewKb"></div>
+            </div>
+            <div class="eyebrow" data-i18n="light.effect"></div>
+            <div class="effects" id="effects"></div>
+          </div>
+          <aside class="card light-side">
+            <div class="color-head">
+              <div class="color-big" id="colorBig"></div>
+              <div>
+                <div class="insp-name" data-i18n="light.color"></div>
+                <div class="muted small" id="colorHint"></div>
+              </div>
+            </div>
+            <div class="color-part" id="colorPart">
+              <div class="swatches" id="swatches"></div>
+              <label class="slider hue"><span data-i18n="light.hue"></span>
+                <input type="range" id="hueRange" min="0" max="255">
+              </label>
+              <label class="slider"><span data-i18n="light.sat"></span>
+                <input type="range" id="satRange" min="0" max="255">
+              </label>
+            </div>
+            <hr>
+            <label class="slider" id="brightWrap"><span class="row between"><span data-i18n="light.brightness"></span><span class="muted" id="brightVal"></span></span>
+              <input type="range" id="brightRange" min="0" max="255">
+            </label>
+            <label class="slider" id="speedWrap"><span class="row between"><span data-i18n="light.speed"></span><span class="muted" id="speedVal"></span></span>
+              <input type="range" id="speedRange" min="0" max="255">
+            </label>
+            <div id="extraMenus"></div>
+          </aside>
+        </div>
+      </section>
 
-  <div id="modal" class="modal hidden"><div class="modal-box" id="modalBox"></div></div>
-  <script type="module" src="app.js"></script>
+      <!-- ================= Настройки ================= -->
+      <section id="tab-settings" class="tab hidden">
+        <div class="settings-grid">
+          <div class="card">
+            <h3 data-i18n="set.look"></h3>
+            <div class="field-label" data-i18n="set.design"></div>
+            <div class="design-cards" id="designCards">
+              <button data-design="a"><span class="dc-prev a"><i></i><i></i><i></i></span><b data-i18n="design.a"></b><span class="muted small" data-i18n="design.aHint"></span></button>
+              <button data-design="b"><span class="dc-prev b"><i></i><i></i><i></i></span><b data-i18n="design.b"></b><span class="muted small" data-i18n="design.bHint"></span></button>
+              <button data-design="c"><span class="dc-prev c"><i></i><i></i><i></i></span><b data-i18n="design.c"></b><span class="muted small" data-i18n="design.cHint"></span></button>
+            </div>
+            <div class="field-label" data-i18n="set.theme"></div>
+            <div class="seg" id="themeSeg">
+              <button data-theme="dark" data-i18n="theme.dark"></button>
+              <button data-theme="light" data-i18n="theme.light"></button>
+              <button data-theme="system" data-i18n="theme.system"></button>
+            </div>
+            <div class="field-label" data-i18n="set.lang"></div>
+            <div class="seg" id="langSeg">
+              <button data-lang="uk">Українська</button>
+              <button data-lang="ru">Русский</button>
+              <button data-lang="en">English</button>
+            </div>
+          </div>
+
+          <div class="card needs-kb" id="pollCard">
+            <h3 data-i18n="set.poll"></h3>
+            <div class="row">
+              <label class="field"><span data-i18n="set.pollUsb"></span> <select id="pollUsb"></select></label>
+              <label class="field" id="pollWlWrap"><span data-i18n="set.pollWl"></span> <select id="pollWl"></select></label>
+              <button id="pollApply" class="primary" data-i18n="common.apply"></button>
+            </div>
+            <p class="muted small" data-i18n="set.pollHint"></p>
+          </div>
+          <div class="card needs-kb" id="sleepCard">
+            <h3 data-i18n="set.sleep"></h3>
+            <div class="row">
+              <label class="field"><span data-i18n="set.sleepLight"></span> <input type="number" id="sleepBacklight" min="0" max="65535"></label>
+              <label class="field"><span data-i18n="set.sleepSleep"></span> <input type="number" id="sleepSleep" min="0" max="65535"></label>
+              <button id="sleepApply" class="primary" data-i18n="common.apply"></button>
+            </div>
+            <p class="muted small" data-i18n="set.sleepHint"></p>
+          </div>
+          <div class="card needs-kb" id="debounceCard">
+            <h3 data-i18n="set.debounce"></h3>
+            <div class="row" id="debounceRow"></div>
+          </div>
+          <div class="card needs-kb">
+            <h3 data-i18n="set.service"></h3>
+            <div class="row"><button id="factoryReset" class="danger" data-i18n="set.reset"></button></div>
+            <p class="muted small" id="fwInfo"></p>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================= Резервная копия ================= -->
+      <section id="tab-backup" class="tab hidden">
+        <div class="card narrow">
+          <h3 data-i18n="bk.title"></h3>
+          <div class="row">
+            <button id="exportBtn" class="primary" data-i18n="bk.save"></button>
+            <button id="importBtn" data-i18n="bk.load"></button>
+            <input type="file" id="importFile" accept=".json" class="hidden">
+          </div>
+          <p class="muted small" data-i18n="bk.hint"></p>
+        </div>
+      </section>
+    </main>
+
+    <footer class="statusbar"><span id="status"></span></footer>
+  </div>
+</div>
+
+<div id="modal" class="modal hidden"><div class="modal-box" id="modalBox"></div></div>
+<div id="toast" class="toast"></div>
+<script type="module" src="app.js"></script>
 </body>
 </html>

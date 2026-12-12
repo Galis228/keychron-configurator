@@ -200,9 +200,11 @@ export class Keyboard {
     return out;
   }
 
-  async writeMacroBuffer(data) {
-    for (let off = 0; off < data.length; off += 28) {
-      const chunk = data.slice(off, off + 28);
+  // data пишется начиная с адреса start (по умолчанию с начала буфера)
+  async writeMacroBuffer(data, start = 0) {
+    for (let i = 0; i < data.length; i += 28) {
+      const chunk = data.slice(i, i + 28);
+      const off = start + i;
       await this.request([CMD.MACRO_SET_BUFFER, off >> 8, off & 0xff, chunk.length, ...chunk]);
     }
   }
