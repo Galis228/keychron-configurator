@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self' https://launcher.keychron.com">
+  <title>Keychron Configurator</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">⌨ Keychron Configurator</div>
+    <div class="device" id="deviceInfo">Клавиатура не подключена</div>
+    <div class="top-actions">
+      <button id="connectBtn" class="primary">Подключить</button>
+      <button id="disconnectBtn" class="hidden">Отключить</button>
+    </div>
+  </header>
+
+  <div id="updateBanner" class="banner hidden">
+    <span id="updateText"></span>
+    <button id="updateInstallBtn" class="primary hidden">Перезапустить и обновить</button>
+  </div>
+
+  <nav class="tabs" id="tabs">
+    <button data-tab="keymap" class="active">Раскладка</button>
+    <button data-tab="macros">Макросы</button>
+    <button data-tab="lighting">Подсветка</button>
+    <button data-tab="settings">Настройки</button>
+    <button data-tab="backup">Резервная копия</button>
+  </nav>
+
+  <main>
+    <section id="empty" class="empty">
+      <h2>Подключите клавиатуру кабелем USB</h2>
+      <p>Поддерживается Keychron Q6 Ultra 8K и другие клавиатуры Keychron с протоколом VIA / Keychron Launcher.</p>
+      <p class="muted">Переключатель на клавиатуре — в режим кабеля. Затем нажмите «Подключить».</p>
+      <div id="defMissing" class="card hidden">
+        <h3>Нет описания раскладки для этой модели</h3>
+        <p>Загрузите JSON-описание (формат VIA v3 / Keychron Launcher) с диска или из интернета — оно сохранится, и дальше всё будет работать офлайн.</p>
+        <div class="row">
+          <button id="defFileBtn">Загрузить JSON с диска…</button>
+          <button id="defNetBtn">Скачать с launcher.keychron.com</button>
+          <input type="file" id="defFile" accept=".json" class="hidden">
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-keymap" class="tab hidden">
+      <div class="layers" id="layers"></div>
+      <div class="kb-wrap"><div class="keyboard" id="keyboard"></div></div>
+      <div id="encoderPanel" class="encoders hidden"></div>
+      <div class="picker">
+        <div class="picker-head">
+          <div class="cats" id="cats"></div>
+          <input id="keySearch" type="search" placeholder="Поиск клавиши…">
+        </div>
+        <div class="palette" id="palette"></div>
+        <details class="advanced">
+          <summary>Комбинации: модификаторы, Mod-Tap, Layer-Tap, код вручную</summary>
+          <div class="adv-grid">
+            <label>Тип
+              <select id="advType">
+                <option value="mods">Модификаторы + клавиша (например Ctrl+C)</option>
+                <option value="mt">Mod-Tap: удержание — модификатор, нажатие — клавиша</option>
+                <option value="lt">Layer-Tap: удержание — слой, нажатие — клавиша</option>
+                <option value="hex">Код вручную (hex)</option>
+              </select>
+            </label>
+            <div id="advMods" class="mods">
+              <label><input type="checkbox" value="1"> Ctrl</label>
+              <label><input type="checkbox" value="2"> Shift</label>
+              <label><input type="checkbox" value="4"> Alt</label>
+              <label><input type="checkbox" value="8"> Win</label>
+              <label><input type="checkbox" id="advRight"> правые</label>
+            </div>
+            <label id="advLayerWrap" class="hidden">Слой <select id="advLayer"></select></label>
+            <label id="advKeyWrap">Клавиша <select id="advKey"></select></label>
+            <label id="advHexWrap" class="hidden">Код <input id="advHex" placeholder="0x0004"></label>
+            <button id="advApply" class="primary">Назначить выбранной клавише</button>
+          </div>
+        </details>
+      </div>
+    </section>
+
+    <section id="tab-macros" class="tab hidden">
+      <div class="card">
+        <p class="muted">Синтаксис: обычный текст (латиница) печатается как есть.
+          <code>{KC_LCTL,KC_C}</code> — нажать сочетание, <code>{+KC_LSFT}</code> — зажать, <code>{-KC_LSFT}</code> — отпустить,
+          <code>{200}</code> — пауза 200 мс. Назначить макрос на клавишу: «Раскладка» → «Макросы» → M0…M15.</p>
+        <div id="macroList"></div>
+        <div class="row">
+          <span id="macroSpace" class="muted"></span>
+          <button id="macroSave" class="primary">Записать макросы в клавиатуру</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-lighting" class="tab hidden">
+      <div id="menus"></div>
+    </section>
+
+    <section id="tab-settings" class="tab hidden">
+      <div class="card" id="pollCard">
+        <h3>Частота опроса</h3>
+        <div class="row">
+          <label>Кабель (USB) <select id="pollUsb"></select></label>
+          <label id="pollWlWrap">2.4 ГГц <select id="pollWl"></select></label>
+          <button id="pollApply" class="primary">Применить</button>
+        </div>
+        <p class="muted">8000 Гц сильнее нагружают процессор и расходуют батарею.</p>
+      </div>
+      <div class="card" id="sleepCard">
+        <h3>Энергосбережение</h3>
+        <div class="row">
+          <label>Выключать подсветку через, сек <input type="number" id="sleepBacklight" min="0" max="65535"></label>
+          <label>Засыпать через, сек <input type="number" id="sleepSleep" min="0" max="65535"></label>
+          <button id="sleepApply" class="primary">Применить</button>
+        </div>
+        <p class="muted">0 — никогда. Время сна должно быть не меньше времени выключения подсветки.</p>
+      </div>
+      <div class="card" id="debounceCard">
+        <h3>Антидребезг (debounce)</h3>
+        <div class="row" id="debounceRow"></div>
+      </div>
+      <div class="card">
+        <h3>Сервис</h3>
+        <div class="row">
+          <button id="factoryReset" class="danger">Сбросить настройки клавиатуры к заводским</button>
+        </div>
+        <p class="muted" id="fwInfo"></p>
+      </div>
+    </section>
+
+    <section id="tab-backup" class="tab hidden">
+      <div class="card">
+        <h3>Резервная копия раскладки и макросов</h3>
+        <div class="row">
+          <button id="exportBtn" class="primary">Сохранить в файл…</button>
+          <button id="importBtn">Загрузить из файла…</button>
+          <input type="file" id="importFile" accept=".json" class="hidden">
+        </div>
+        <p class="muted">Файл хранится у вас на диске и не требует интернета.</p>
+      </div>
+    </section>
+  </main>
+
+  <footer class="statusbar">
+    <span id="status">Готово</span>
+    <span class="grow"></span>
+    <span id="appVersion" class="muted"></span>
+    <button id="checkUpdates" class="link">Проверить обновления</button>
+  </footer>
+
+  <div id="modal" class="modal hidden"><div class="modal-box" id="modalBox"></div></div>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

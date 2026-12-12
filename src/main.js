@@ -1,0 +1,108 @@
+'use strict';
+const { app, BrowserWindow, ipcMain, session, shell } = require('electron');
+const path = require('path');
+const fs = require('fs');
+const log = require('electron-log');
+const { autoUpdater } = require('electron-updater');
+
+const KEYCHRON_VID = 0x3434;
+let win = null;
+
+function send(channel, payload) {
+  if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
+}
+
+function createWindow() {
+  win = new BrowserWindow({
+    width: 1400,
+    height: 900,
+    minWidth: 1000,
+    minHeight: 700,
+    backgroundColor: '#16181d',
+    title: 'Keychron Configurator',
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+
+  const ses = win.webContents.session;
+
+  // WebHID: разрешаем доступ только к устройствам Keychron.
+  ses.setPermissionCheckHandler((_wc, permission) => permission === 'hid');
+  ses.setDevicePermissionHandler((details) =>
+    details.deviceType === 'hid' && details.device.vendorId === KEYCHRON_VID);
+
+  // Окно выбора устройства: отдаём список в интерфейс, пользователь выбирает сам.
+  ses.on('select-hid-device', (event, details, callback) => {
+    event.preventDefault();
+    const list = (details.deviceList || []).filter((d) => d.vendorId === KEYCHRON_VID);
+    if (list.length <= 1) return callback(list[0] ? list[0].deviceId : '');
+    const id = `pick-${Date.now()}`;
+    ipcMain.once(id, (_e, deviceId) => callback(deviceId || ''));
+    send('hid:pick', { id, devices: list.map((d) => ({ deviceId: d.deviceId, name: d.name, productId: d.productId })) });
+  });
+
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    shell.openExternal(url);
+    return { action: 'deny' };
+  });
+
+  win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+}
+
+// ---------- Встроенные описания клавиатур (работают без интернета) ----------
+ipcMain.handle('defs:list', () => {
+  const dir = path.join(__dirname, '..', 'definitions');
+  const out = [];
+  for (const f of fs.readdirSync(dir)) {
+    if (!f.endsWith('.json')) continue;
+    try {
+      out.push(JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')));
+    } catch (e) {
+      log.warn('bad definition', f, e);
+    }
+  }
+  return out;
+});
+
+ipcMain.handle('app:version', () => app.getVersion());
+
+// ---------- Автообновление через GitHub Releases ----------
+function setupUpdater() {
+  autoUpdater.logger = log;
+  autoUpdater.autoDownload = true;
+  autoUpdater.autoInstallOnAppQuit = true;
+
+  autoUpdater.on('checking-for-update', () => send('update:status', { state: 'checking' }));
+  autoUpdater.on('update-available', (i) => send('update:status', { state: 'available', version: i.version }));
+  autoUpdater.on('update-not-available', () => send('update:status', { state: 'none' }));
+  autoUpdater.on('download-progress', (p) => send('update:status', { state: 'downloading', percent: Math.round(p.percent) }));
+  autoUpdater.on('update-downloaded', (i) => send('update:status', { state: 'ready', version: i.version }));
+  autoUpdater.on('error', (e) => send('update:status', { state: 'error', message: String(e && e.message || e) }));
+
+  const check = () => {
+    if (!app.isPackaged) return send('update:status', { state: 'dev' });
+    autoUpdater.checkForUpdates().catch((e) => log.warn('update check failed', e));
+  };
+  ipcMain.handle('update:check', () => check());
+  ipcMain.handle('update:install', () => autoUpdater.quitAndInstall(false, true));
+
+  setTimeout(check, 3000);
+  setInterval(check, 4 * 60 * 60 * 1000);
+}
+
+app.whenReady().then(() => {
+  createWindow();
+  setupUpdater();
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  });
+});
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') app.quit();
+});

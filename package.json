@@ -1,0 +1,61 @@
+{
+  "name": "keychron-configurator",
+  "productName": "Keychron Configurator",
+  "version": "0.1.0",
+  "description": "Офлайн-программа для настройки клавиатур Keychron (Q6 Ultra 8K и другие с протоколом VIA/Keychron)",
+  "main": "src/main.js",
+  "author": "Galis228",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win",
+    "release": "electron-builder --win --publish always"
+  },
+  "dependencies": {
+    "electron-log": "^5.2.0",
+    "electron-updater": "^6.3.9"
+  },
+  "devDependencies": {
+    "electron": "^33.2.1",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "io.github.galis228.keychron-configurator",
+    "productName": "Keychron Configurator",
+    "files": [
+      "src/**/*",
+      "definitions/**/*",
+      "package.json"
+    ],
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "KeychronConfigurator-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "shortcutName": "Keychron Configurator"
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "Galis228",
+        "repo": "keychron-configurator",
+        "releaseType": "release"
+      }
+    ]
+  }
+}
