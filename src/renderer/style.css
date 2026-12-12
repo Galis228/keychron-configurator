@@ -675,3 +675,5 @@ body.custom-accent[data-design][data-theme] {
 .tour-dots { display: flex; gap: 6px; }
 .tour-dots i { width: 7px; height: 7px; border-radius: 50%; background: var(--line); transition: all .25s var(--ease); }
 .tour-dots i.on { width: 20px; border-radius: 4px; background: var(--accent); }
+.gpu-row { margin-top: 14px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); flex-wrap: nowrap; gap: 16px; }
+.gpu-row.hidden { display: none; }

@@ -6,6 +6,19 @@ const log = require('electron-log');
 const { autoUpdater } = require('electron-updater');
 
 const KEYCHRON_VID = 0x3434;
+
+// ---------- Настройки, которые нужны до запуска окна ----------
+const SETTINGS_FILE = path.join(app.getPath('userData'), 'settings.json');
+function readSettings() {
+  try { return JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8')); } catch { return {}; }
+}
+function writeSettings(next) {
+  try { fs.writeFileSync(SETTINGS_FILE, JSON.stringify(next, null, 1)); } catch (e) { log.warn('settings write failed', e); }
+}
+const settings = readSettings();
+// Аппаратное ускорение по умолчанию выключено: на некоторых видеокартах окно двоится
+const gpuEnabled = settings.gpu === true;
+if (!gpuEnabled) app.disableHardwareAcceleration();
 let win = null;
 
 function send(channel, payload) {
@@ -70,6 +83,13 @@ ipcMain.handle('defs:list', () => {
 });
 
 ipcMain.handle('app:version', () => app.getVersion());
+
+ipcMain.handle('gpu:get', () => gpuEnabled);
+ipcMain.handle('gpu:set', (_e, on) => {
+  writeSettings({ ...readSettings(), gpu: !!on });
+  app.relaunch();
+  app.exit(0);
+});
 
 // ---------- Последняя версия прошивки (сервер Keychron Launcher) ----------
 ipcMain.handle('fw:latest', async (_e, vpid) => {

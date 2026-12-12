@@ -1,9 +1,12 @@
 'use strict';
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webFrame } = require('electron');
 
 contextBridge.exposeInMainWorld('appApi', {
   listDefinitions: () => ipcRenderer.invoke('defs:list'),
   version: () => ipcRenderer.invoke('app:version'),
+  gpuEnabled: () => ipcRenderer.invoke('gpu:get'),
+  setGpu: (on) => ipcRenderer.invoke('gpu:set', on),
+  setZoom: (factor) => webFrame.setZoomFactor(factor),
   latestFirmware: (vpid) => ipcRenderer.invoke('fw:latest', vpid),
   checkUpdates: () => ipcRenderer.invoke('update:check'),
   installUpdate: () => ipcRenderer.invoke('update:install'),

@@ -1,7 +1,7 @@
 {
   "name": "keychron-configurator",
   "productName": "Keychron Configurator",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Офлайн-программа для настройки клавиатур Keychron (Q6 Ultra 8K и другие с протоколом VIA/Keychron)",
   "main": "src/main.js",
   "author": "Galis228",

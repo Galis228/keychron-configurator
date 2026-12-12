@@ -1980,7 +1980,8 @@ async function showTour() {
 const SCALES = [90, 100, 110, 125, 150];
 function applyScale() {
   const v = Number(localStorage.getItem('uiScale')) || 100;
-  document.body.style.zoom = v === 100 ? '' : String(v / 100);
+  if (api && api.setZoom) { document.body.style.zoom = ''; api.setZoom(v / 100); }
+  else document.body.style.zoom = v === 100 ? '' : String(v / 100);
   document.querySelectorAll('#scaleSeg button').forEach((b) => b.classList.toggle('active', Number(b.dataset.scale) === v));
 }
 
@@ -2102,6 +2103,18 @@ function bind() {
     localStorage.setItem('uiScale', String(SCALES[i]));
     applyScale();
   });
+  if (api && api.gpuEnabled) {
+    api.gpuEnabled().then((on) => {
+      $('gpuRow').classList.remove('hidden');
+      $('gpuToggle').classList.toggle('on', on);
+      $('gpuToggle').onclick = async () => {
+        const ok = await modal(`<p>${esc(t('set.gpuRestart'))}</p>`, [{ text: t('common.cancel'), value: false }, { text: t('set.gpuRestartBtn'), value: true, primary: true }]);
+        if (!ok) return;
+        try { await disconnect(); } catch { /* перезапуск всё равно */ }
+        api.setGpu(!on);
+      };
+    });
+  }
   $('tourBtn').onclick = showTour;
   $('changesBtn').onclick = () => showChanges('0.3.0');
   $('fwCheck').onclick = () => checkFirmware(true);
